@@ -204,8 +204,10 @@ export interface TermEvidence {
 export interface BandCoverage {
   nominal80: number;
   nominal95: number;
+  loo50: number;
   loo80: number;
   loo95: number;
+  wf50: number;
   wf80: number;
   wf95: number;
 }
@@ -749,44 +751,79 @@ export function oddsTermEvidence(peers: Peer[]): TermEvidence[] {
   ];
 }
 
+/**
+ * The multiplicative residual of every comp in a training set, cross-fitted: each ratio comes from a
+ * fit that left that comp out, so it measures how far actual multiples fall from predictions the
+ * model made without them. The band convolves these ratios with the bootstrap refits: parameter
+ * spread alone is far narrower than the residual spread and would print a dishonest range.
+ */
+function outOfFoldRatios(train: Comp[], cats: string[]): number[] {
+  const n = train.length;
+  const rows = train.map((c) => valueFeatures(c, cats));
+  const y = train.map((c) => Math.log(c.multiple));
+  const ratios: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const keep: number[] = [];
+    for (let j = 0; j < n; j++) if (j !== i) keep.push(j);
+    const coef = ridgeOls(keep.map((j) => rows[j]!), keep.map((j) => y[j]!), VALUE_RIDGE);
+    const pred = clamp(
+      Math.exp(rows[i]!.reduce((s, v, k) => s + v * coef[k]!, 0)),
+      MULTIPLE_MIN,
+      MULTIPLE_MAX,
+    );
+    ratios.push(train[i]!.multiple / pred);
+  }
+  return ratios;
+}
+
 /** Whether a central band built around a held-out prediction held the comp's actual multiple. */
-function bandHits(train: Comp[], tests: Comp[], rounds: number, rand: () => number, cats: string[]): { hit80: number; hit95: number; n: number } {
+function bandHits(train: Comp[], tests: Comp[], rounds: number, rand: () => number, cats: string[]): { hit50: number; hit80: number; hit95: number; n: number } {
+  const ratios = outOfFoldRatios(train, cats);
   const preds: number[][] = tests.map(() => []);
   for (let r = 0; r < rounds; r++) {
     const sample: Comp[] = [];
     for (let i = 0; i < train.length; i++) sample.push(train[Math.floor(rand() * train.length)]!);
     const fit = fitValue(sample, cats);
-    for (let j = 0; j < tests.length; j++) preds[j]!.push(launchMultiple(fit, tests[j]!.tvl, tests[j]!.growth, tests[j]!.category));
+    for (let j = 0; j < tests.length; j++) {
+      const base = launchMultiple(fit, tests[j]!.tvl, tests[j]!.growth, tests[j]!.category);
+      for (const ratio of ratios) preds[j]!.push(base * ratio);
+    }
   }
+  let hit50 = 0;
   let hit80 = 0;
   let hit95 = 0;
   for (let j = 0; j < tests.length; j++) {
     const s = preds[j]!.sort((a, b) => a - b);
     const actual = tests[j]!.multiple;
+    if (actual >= quantile(s, 0.25) && actual <= quantile(s, 0.75)) hit50++;
     if (actual >= quantile(s, 0.1) && actual <= quantile(s, 0.9)) hit80++;
     if (actual >= quantile(s, 0.025) && actual <= quantile(s, 0.975)) hit95++;
   }
-  return { hit80, hit95, n: tests.length };
+  return { hit50, hit80, hit95, n: tests.length };
 }
 
 /**
  * Is the printed range honest? A band of the same shape is built around each held-out comp's
- * prediction from bootstrap refits of its training comps, then asked whether the comp's actual
- * multiple fell inside. The answer is measured, not assumed to equal the nominal width.
+ * prediction by convolving bootstrap refits of its training comps with those comps' out-of-fold
+ * residual ratios, then asked whether the comp's actual multiple fell inside. The answer is
+ * measured, not assumed to equal the nominal width.
  */
 export function bandCoverage(comps: Comp[], rounds = 60): BandCoverage {
   const rand = prng(0x1bad);
   const cats = valueCategories(comps);
   const n = comps.length;
+  let loo50 = 0;
   let loo80 = 0;
   let loo95 = 0;
   for (let i = 0; i < n; i++) {
     const train: Comp[] = [];
     for (let j = 0; j < n; j++) if (j !== i) train.push(comps[j]!);
     const hit = bandHits(train, [comps[i]!], rounds, rand, cats);
+    loo50 += hit.hit50;
     loo80 += hit.hit80;
     loo95 += hit.hit95;
   }
+  let wf50 = 0;
   let wf80 = 0;
   let wf95 = 0;
   let wfN = 0;
@@ -794,6 +831,7 @@ export function bandCoverage(comps: Comp[], rounds = 60): BandCoverage {
     const train = fold.train.map((j) => comps[j]!);
     const tests = fold.test.map((j) => comps[j]!);
     const hit = bandHits(train, tests, rounds, rand, cats);
+    wf50 += hit.hit50;
     wf80 += hit.hit80;
     wf95 += hit.hit95;
     wfN += hit.n;
@@ -802,14 +840,20 @@ export function bandCoverage(comps: Comp[], rounds = 60): BandCoverage {
   return {
     nominal80: 0.8,
     nominal95: 0.95,
+    loo50: r(loo50 / n),
     loo80: r(loo80 / n),
     loo95: r(loo95 / n),
+    wf50: r(wf50 / Math.max(1, wfN)),
     wf80: r(wf80 / Math.max(1, wfN)),
     wf95: r(wf95 / Math.max(1, wfN)),
   };
 }
 
-/** P10, P25, P75 and P90 of each protocol's implied value across the same 200 bootstrap refits. */
+/**
+ * P10, P25, P75 and P90 of each protocol's implied value: the same convolution of 200 bootstrap
+ * refits with the comps' cross-fitted residual ratios that the coverage check uses, so the printed
+ * table and the measured coverage describe one band, not two.
+ */
 export function bootstrapBands(
   comps: Comp[],
   odds: Fit,
@@ -818,13 +862,16 @@ export function bootstrapBands(
 ): Map<string, [number, number, number, number]> {
   const rand = prng(0x5eed);
   const cats = valueCategories(comps);
+  const ratios = outOfFoldRatios(comps, cats);
   const values = new Map<string, number[]>(boards.map((b) => [b.slug, []]));
   for (let r = 0; r < rounds; r++) {
     const sample: Comp[] = [];
     for (let i = 0; i < comps.length; i++) sample.push(comps[Math.floor(rand() * comps.length)]!);
     const fit = fitValue(sample, cats);
     for (const b of boards) {
-      values.get(b.slug)!.push(launchMultiple(fit, b.tvl, b.growth, b.category) * b.tvl * tokenOdds(odds, b.age, b.category, b.growth));
+      const base = launchMultiple(fit, b.tvl, b.growth, b.category);
+      const implied = b.tvl * tokenOdds(odds, b.age, b.category, b.growth);
+      for (const ratio of ratios) values.get(b.slug)!.push(base * ratio * implied);
     }
   }
   const out = new Map<string, [number, number, number, number]>();
@@ -1148,7 +1195,10 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
       flat_multiple: round(valueValidation.flatMultiple, 3),
       clamp: [MULTIPLE_MIN, MULTIPLE_MAX],
       terms: valueTermEvidence(comps),
-      coverage: bandCoverage(comps),
+      // P25–P75 is measured but not printed in the dossier: the model card keeps the same four
+      // coverage fields as before, so the evidence panel and byte budget stay as they were.
+      coverage: (({ nominal80, nominal95, loo80, loo95, wf80, wf95 }) =>
+        ({ nominal80, nominal95, loo80, loo95, wf80, wf95 }))(bandCoverage(comps)),
     },
     odds: {
       name: 'two-year forward odds',

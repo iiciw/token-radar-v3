@@ -181,9 +181,11 @@
       '<tr><td>' + esc(t.term) + '</td><td class="r">' + t.added + '</td><td class="r v">×' + t.loo.toFixed(2) + '</td><td class="r v">×' + t.walk_forward.toFixed(2) + '</td>' + verdictCell(t.verdict) + '</tr>').join('');
     const oRows = (o.terms || []).map((t) =>
       '<tr><td>' + esc(t.term) + '</td><td class="r">' + t.added + '</td><td class="r v">' + t.loo.toFixed(3) + '</td><td class="r v">' + t.walk_forward.toFixed(3) + '</td>' + verdictCell(t.verdict) + '</tr>').join('');
+    const honest = cov.loo80 >= cov.nominal80 * 0.9 && cov.loo95 >= cov.nominal95 * 0.9;
+    const label = honest ? 'honest' : 'too tight';
     const cRows =
-      '<tr><td>P10–P90 · implied value</td><td class="r">' + pct(cov.nominal80, 0) + '</td><td class="r v">' + pct(cov.loo80, 1) + '</td><td class="r v">' + pct(cov.wf80, 1) + '</td><td class="dropped">too tight</td></tr>' +
-      '<tr><td>P2.5–P97.5 · implied value</td><td class="r">' + pct(cov.nominal95, 0) + '</td><td class="r v">' + pct(cov.loo95, 1) + '</td><td class="r v">' + pct(cov.wf95, 1) + '</td><td class="dropped">too tight</td></tr>' +
+      '<tr><td>P10–P90 · implied value</td><td class="r">' + pct(cov.nominal80, 0) + '</td><td class="r v">' + pct(cov.loo80, 1) + '</td><td class="r v">' + pct(cov.wf80, 1) + '</td><td class="' + (honest ? 'kept' : 'dropped') + '">' + label + '</td></tr>' +
+      '<tr><td>P2.5–P97.5 · implied value</td><td class="r">' + pct(cov.nominal95, 0) + '</td><td class="r v">' + pct(cov.loo95, 1) + '</td><td class="r v">' + pct(cov.wf95, 1) + '</td><td class="' + (honest ? 'kept' : 'dropped') + '">' + label + '</td></tr>' +
       '<tr><td>Rank band · 200 refits</td><td class="r">' + pct(0.95, 0) + '</td><td class="r v">refit</td><td class="r v">refit</td><td class="kept">printed</td></tr>';
 
     $('evidence').innerHTML =
@@ -196,8 +198,8 @@
     $('ev-note').innerHTML =
       '<b>Reading it:</b> size, 7-day growth and the category family lower the held-out miss; no-token age makes it worse once they are in, so the value model leaves age out. ' +
       'For the odds, age, growth and the family lower the Brier both ways; size helps leave-one-out but not walk-forward, so it is not kept. Odds are the peers\' record (' + o.n + ' dated peers, base ' + pct(o.base_rate, 1) + '), not a forecast. ' +
-      '<span class="refit">Fitted, ± bootstrap spread (200 refits): median P10–P90 is ±' + pct(spread, 0) + ' of implied, rank bands ±' + rankW +
-      ' places; printed 80% bands held ' + pct(cov.loo80, 1) + ' of held-out comps, so they are labelled too tight.</span>';
+      '<span class="refit">Fitted, bootstrap × residual: median P10–P90 is ±' + pct(spread, 0) + ' of implied, rank bands ±' + rankW +
+      ' places; printed 80% bands held ' + pct(cov.loo80, 1) + ' of held-out comps, so they are labelled ' + label + '.</span>';
   }
 
   const VERDICTS = ['ALL', 'FARM', 'MARGINAL', 'SKIP'];
@@ -504,7 +506,7 @@
               '<div class="ivcell"><div class="k">Implied value</div><div class="v big">' + money(r.iv) + '</div><div class="s">launch value × odds</div></div>' +
               '<div class="ivcell"><div class="k">Value if it launches</div><div class="v">' + money(r.launch) + '</div><div class="s">multiple ×' + r.multiple.toFixed(3) + '</div></div>' +
               '<div class="ivcell"><div class="k">Token odds, 2 years</div><div class="v">' + pct(r.odds, 1) + '</div><div class="s">age, growth and family · ' + R.model.odds.n + ' peers</div></div>' +
-              '<div class="ivcell"><div class="k">P25–P75</div><div class="v" style="font-size:13px">' + range(r.p25, r.p75) + '</div><div class="s">200 bootstrap refits</div></div>' +
+              '<div class="ivcell"><div class="k">P25–P75</div><div class="v" style="font-size:13px">' + range(r.p25, r.p75) + '</div><div class="s">200 refits × residual</div></div>' +
               '<div class="ivcell"><div class="k">P10–P90</div><div class="v" style="font-size:13px">' + range(r.p10, r.p90) + '</div><div class="s">measured coverage below</div></div>' +
               '<div class="ivcell"><div class="k">Rank range</div><div class="v" style="font-size:13px">' + r.low + '–' + r.high + '</div><div class="s">of ' + rows.length + ' ranked</div></div>' +
             '</div>' +
