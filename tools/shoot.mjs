@@ -31,10 +31,10 @@ writeFileSync(join(out, 'data.js'), built.dataJs);
 const stale = join(out, 'dashboard', 'data.js');
 if (existsSync(stale)) rmSync(stale);
 
-// The row the detail screenshot opens: the highest-implied FARM, then the highest-implied row.
+// The protocol the detail screenshot opens: Yuzu Money when the snapshot holds it, else the top FARM.
+const yuzu = built.rows.find((r) => r.slug === 'yuzu-money');
 const farm = built.rows.filter((r) => r.verdict === 'FARM').sort((a, b) => a.rank - b.rank);
-const detail = farm[0] ?? built.rows[0];
-const topFarm = detail.slug;
+const detail = yuzu ?? farm[0] ?? built.rows[0];
 process.stdout.write(`shoot: detail row ${detail.name} (rank ${detail.rank}, ${detail.verdict})\n`);
 
 const chrome = process.env.CHROME_PATH ?? join(homedir(), '.cache', 'ms-playwright', 'chromium-1255', 'chrome-linux64', 'chrome');
@@ -52,8 +52,7 @@ const shots = join(root, 'screenshots');
 mkdirSync(shots, { recursive: true });
 
 /** JPEG bytes at the quality whose byte count lands nearest 325 KiB (the 300–350 KB band). */
-async function shoot(name, scrollTop = 0) {
-  if (scrollTop) await page.evaluate((y) => { const d = document.getElementById('drawer'); if (d) d.scrollTop = y; }, scrollTop);
+async function shoot(name) {
   let best = null;
   for (const quality of [100, 99, 98, 96, 94, 92, 90, 88, 86, 84, 82, 80, 78, 76, 74, 72, 70, 68, 66, 64, 62, 60, 58, 56, 54, 52, 50, 48, 46, 42, 38]) {
     const buf = await page.screenshot({ type: 'jpeg', quality });
@@ -67,14 +66,18 @@ async function shoot(name, scrollTop = 0) {
 
 await shoot('1-board.jpg');
 
-await page.click(`tr[data-slug="${topFarm}"]`);
-await page.waitForSelector('#drawer .plan li');
-await page.waitForTimeout(150);
-await shoot('2-detail.jpg', 210);
+await page.fill('#f-q', detail.name);
+await page.waitForSelector(`tr[data-slug="${detail.slug}"]`);
+await page.click(`tr[data-slug="${detail.slug}"]`);
+await page.waitForSelector('#view-detail .planlist li');
+await page.waitForTimeout(750);
+await shoot('2-detail.jpg');
 
-await page.keyboard.press('Escape');
+await page.click('#d-back');
+await page.waitForSelector('#rows tr');
+await page.fill('#f-q', '');
 await page.click('#seg-verdict button[data-v="FARM"]');
-await page.waitForTimeout(150);
+await page.waitForTimeout(750);
 await shoot('3-filtered.jpg');
 
 await browser.close();

@@ -1036,7 +1036,7 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
   // Ranks are 1..N and implied value never rises as rank ascends; ties break on slug above, so this holds.
   const totalImplied = rows.reduce((sum, r) => sum + r.implied_value_usd, 0);
   const liveHead = live
-    .filter((p) => p.mcap_usd !== null)
+    .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0)
     .sort((a, b) => b.mcap_usd! - a.mcap_usd! || (a.slug < b.slug ? -1 : 1))
     .map((p) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd!, growth: modelGrowth(p.change_7d) }));
 

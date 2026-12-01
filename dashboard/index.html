@@ -3,109 +3,98 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Radar — the pre-token launch board</title>
+<title>Launch Radar — pre-token protocols, valued from their own record</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div class="app">
+
   <header class="top">
     <div class="brand">
-      <span class="pulse" aria-hidden="true"></span>
-      <span class="wordmark">TOKEN<span>RADAR</span></span>
-      <span class="ver" id="ver">radar-6</span>
+      <span class="mark" aria-hidden="true"><i></i></span>
+      <div class="brand-text">
+        <span class="wordmark">LAUNCH <b>RADAR</b></span>
+        <span class="sub">Pre-token protocols, valued from their own record.</span>
+      </div>
     </div>
     <div class="top-meta">
-      <span>snapshot <b id="asof">—</b></span>
-      <span>floor <b id="floor">—</b></span>
-      <span>758 protocols, every one accounted</span>
-      <span class="mono dim" id="checksum"></span>
+      <span class="meta"><em>Snapshot</em><b id="asof">—</b></span>
+      <span class="meta"><em>Floor</em><b id="floor">—</b></span>
+      <span class="meta"><em>Model</em><b id="ver">—</b></span>
+      <span class="status" id="compute"><i></i>browser computation: live</span>
     </div>
   </header>
 
-  <section class="hero">
-    <div class="hero-copy">
-      <h1>Which pre-token protocol is worth your time?</h1>
-      <p><b>198</b> protocols record no token and pass the lane rules. Each one is priced by a launch multiple fitted on the snapshot's own 80 priced comps — size and seven-day growth, the two terms that survived both held-out tests — then weighted by the two-year forward chance it records a token, read from 453 dated peers and age alone. The verdict is the expected net value of a $5,000 farm per hour of work.</p>
-    </div>
-    <div class="kpis" id="kpis"></div>
-  </section>
+  <div class="view" id="view-overview">
+    <section class="cards" id="cards" aria-label="Analytics summary"></section>
 
-  <section class="integrity" id="integrity" aria-label="Model validation"></section>
-
-  <section class="accounting" aria-label="Accounting of all 758 protocols">
-    <div class="acct-head">
-      <h2>Accounting <span class="dim">— every protocol in exactly one lane</span></h2>
-      <span class="mono" id="acct-total"></span>
-    </div>
-    <div class="acct-bar" id="acct-bar"></div>
-    <div class="acct-legend" id="acct-legend"></div>
-  </section>
-
-  <section class="controls" aria-label="Board controls">
-    <div class="ctl-group">
-      <span class="ctl-label">Verdict</span>
-      <div class="seg" id="seg-verdict"></div>
-    </div>
-    <label class="ctl"><span class="ctl-label">Lane</span><select id="f-lane"></select></label>
-    <label class="ctl"><span class="ctl-label">Category</span><select id="f-cat"></select></label>
-    <label class="ctl search"><span class="ctl-label">Search</span><input id="f-q" type="search" placeholder="protocol, chain, slug" autocomplete="off"></label>
-    <label class="ctl"><span class="ctl-label">Ticket</span><input id="c-ticket" type="number" min="250" max="250000" step="250" value="5000"></label>
-    <label class="ctl"><span class="ctl-label">Drop</span><select id="c-drop"><option value="0.02">2%</option><option value="0.04" selected>4%</option><option value="0.06">6%</option><option value="0.08">8%</option></select></label>
-    <label class="ctl"><span class="ctl-label">T-bill</span><select id="c-tbill"><option value="0.03">3.0%</option><option value="0.045" selected>4.5%</option><option value="0.06">6.0%</option></select></label>
-    <label class="ctl"><span class="ctl-label">Sort</span><select id="f-sort"></select></label>
-  </section>
-
-  <main class="main">
-    <section class="panel board-panel">
+    <section class="panel acct" aria-label="Accounting of every protocol">
       <div class="panel-head">
-        <h2>Launch board</h2>
-        <span class="dim" id="board-count"></span>
+        <h2>Protocol accounting</h2>
+        <span class="dim">every protocol in exactly one lane</span>
         <span class="grow"></span>
-        <span class="hint">click a row for the full dossier</span>
+        <span class="mono dim" id="acct-total"></span>
       </div>
-      <div class="table-wrap">
-        <table id="board">
-          <thead>
-            <tr>
-              <th class="num">#</th>
-              <th>Protocol</th>
-              <th class="num">TVL</th>
-              <th class="num">Age</th>
-              <th class="num">7d</th>
-              <th class="num">Launch value</th>
-              <th class="num">Odds</th>
-              <th class="num">Implied value</th>
-              <th>Verdict</th>
-            </tr>
-          </thead>
-          <tbody id="rows"></tbody>
-        </table>
+      <div class="acct-bar" id="acct-bar"></div>
+      <div class="acct-legend" id="acct-legend"></div>
+    </section>
+
+    <section class="evidence" id="evidence" aria-label="Out-of-sample evidence"></section>
+
+    <section class="controls" aria-label="Board controls">
+      <div class="ctl-group">
+        <span class="ctl-label">Verdict</span>
+        <div class="seg" id="seg-verdict"></div>
+      </div>
+      <div class="ctl-group">
+        <span class="ctl-label">Tier</span>
+        <div class="seg" id="seg-tier"></div>
+      </div>
+      <label class="ctl search"><span class="ctl-label">Search</span><input id="f-q" type="search" placeholder="protocol, chain, category, slug" autocomplete="off"></label>
+      <label class="ctl"><span class="ctl-label">Category</span><select id="f-cat"></select></label>
+      <label class="ctl"><span class="ctl-label">Chain</span><select id="f-chain"></select></label>
+      <label class="ctl"><span class="ctl-label">Ticket</span><input id="c-ticket" type="number" min="250" max="250000" step="250" value="5000"></label>
+      <label class="ctl"><span class="ctl-label">Drop</span><select id="c-drop"><option value="0.02">2%</option><option value="0.04" selected>4%</option><option value="0.06">6%</option><option value="0.08">8%</option></select></label>
+      <label class="ctl"><span class="ctl-label">T-bill</span><select id="c-tbill"><option value="0.03">3.0%</option><option value="0.045" selected>4.5%</option><option value="0.06">6.0%</option></select></label>
+      <label class="ctl"><span class="ctl-label">Sort</span><select id="f-sort"></select></label>
+      <div class="ctl-actions">
+        <button class="btn" id="btn-reset">Reset</button>
+        <button class="btn" id="btn-csv">CSV</button>
+        <button class="btn" id="btn-json">JSON</button>
       </div>
     </section>
 
-    <aside class="panel side">
+    <section class="panel board" aria-label="Protocol ranking">
       <div class="panel-head">
-        <h2>Evidence</h2>
-        <div class="seg small" id="seg-scatter">
-          <button class="on" data-mode="tvl">vs TVL</button><button data-mode="odds">vs odds</button>
-        </div>
+        <h2>Protocol ranking</h2>
+        <span class="dim" id="board-count"></span>
+        <span class="selcount" id="selcount" hidden></span>
+        <span class="grow"></span>
+        <span class="hint">click a row for the full protocol page · click a header to sort</span>
       </div>
-      <div class="scatter-wrap">
-        <svg id="scatter" viewBox="0 0 420 250" role="img" aria-label="Implied value against protocol size"></svg>
-        <div class="legend" id="scatter-legend"></div>
+      <div class="table-wrap">
+        <table id="board">
+          <thead><tr id="head-row"></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
       </div>
-      <div class="ladder" id="ladder"></div>
-    </aside>
-  </main>
+      <div class="pager">
+        <span class="dim" id="page-range"></span>
+        <span class="grow"></span>
+        <button class="btn" id="page-prev">‹ Prev</button>
+        <span class="pageno" id="page-no"></span>
+        <button class="btn" id="page-next">Next ›</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="view" id="view-detail" hidden></div>
 
   <footer class="foot">
-    <span>Every figure is read from the sealed snapshot; nothing here predicts whether or when a token is issued.</span>
-    <span class="mono dim">board.json · dossier.json · <span id="foot-src">snapshot 2026-11-14</span></span>
+    <span>Every figure is read from the sealed snapshot and the model fitted on it; nothing here predicts whether or when a token is issued. Implied value is this board's claim, not make.fun's.</span>
+    <span class="mono" id="foot-right"></span>
   </footer>
 </div>
-
-<div class="scrim" id="scrim" hidden></div>
-<aside class="drawer" id="drawer" hidden aria-label="Protocol detail"></aside>
 
 <script src="../data.js"></script>
 <script src="app.js"></script>
