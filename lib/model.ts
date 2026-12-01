@@ -1,4 +1,4 @@
-// The token radar's model (radar-6): one sealed snapshot in, one ranked board out.
+// The token radar's model (radar-7, unchanged from radar-6): one sealed snapshot in, one ranked board out.
 //
 // Three pieces, each fitted on the snapshot itself and each re-checked by held-out validation:
 //
@@ -152,6 +152,11 @@ export interface BoardRow {
   rank_high: number;
   watchlist: boolean;
   farm_steps: string[];
+  /** The P10, P25, P75 and P90 of the implied value across the same bootstrap refits, in dollars. */
+  implied_p10_usd?: number;
+  implied_p25_usd?: number;
+  implied_p75_usd?: number;
+  implied_p90_usd?: number;
 }
 
 /** The accounting: every one of the snapshot's protocols in exactly one named lane. */
@@ -165,13 +170,45 @@ export interface Lanes {
   live_priced_comps: number;
   live_dated_comps: number;
   set_aside: number;
+  /** The live lane split: protocols whose token carries a market cap, and ones it only names. */
+  token_trades: number;
+  token_recorded: number;
+  /** The set-aside lane split by why the record leaves it out. The four add up to set_aside. */
+  out_bridge: number;
+  out_liquid_staking: number;
+  out_exchange: number;
+  out_versioned: number;
+}
+
+/** One term's record in the held-out tests, as the evidence panels print it. */
+export interface TermEvidence {
+  term: string;
+  /** Where the term entered the model: 'baseline', '1st', '2nd', '3rd'. */
+  added: string;
+  loo: number;
+  walk_forward: number;
+  verdict: 'kept' | 'dropped' | 'baseline';
+}
+
+/** How often a printed central band held the actual figure when the model had not seen it. */
+export interface BandCoverage {
+  nominal80: number;
+  nominal95: number;
+  loo80: number;
+  loo95: number;
+  wf80: number;
+  wf95: number;
 }
 
 /** The model constants and fits, as the dashboard states them. */
 export interface ModelCard {
   version: string;
-  value: { name: string; coef: number[]; n: number; r2: number; loo: number; walk_forward: number; flat_loo: number; flat_walk_forward: number; flat_multiple: number; clamp: [number, number] };
-  odds: { name: string; coef: number[]; n: number; window_years: number; base_rate: number; brier_loo: number; brier_walk_forward: number; brier_base: number };
+  value: {
+    name: string; coef: number[]; n: number; r2: number; loo: number; walk_forward: number;
+    flat_loo: number; flat_walk_forward: number; flat_multiple: number; clamp: [number, number];
+    terms: TermEvidence[]; coverage: BandCoverage;
+  };
+  odds: { name: string; coef: number[]; n: number; window_years: number; base_rate: number; brier_loo: number; brier_walk_forward: number; brier_base: number; terms: TermEvidence[] };
 }
 
 /** Everything the page renders: the board, the model card, the lanes and the live lane's head. */
@@ -182,7 +219,7 @@ export interface Radar {
   model: ModelCard;
   lanes: Lanes;
   rows: BoardRow[];
-  live: { slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number }[];
+  live: { slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number; growth: number }[];
   total_implied_usd: number;
   checksum: string;
 }
@@ -196,7 +233,7 @@ export class SnapshotError extends Error {
 
 const DAY_MS = 86_400_000;
 const YEAR_DAYS = 365.25;
-export const MODEL_VERSION = 'radar-6';
+export const MODEL_VERSION = 'radar-7';
 export const MIN_AGE_YEARS = 1 / 12;
 export const UNKNOWN_AGE_YEARS = 0.5;
 export const MULTIPLE_MIN = 0.01;
@@ -538,6 +575,175 @@ export function validateOdds(peers: Peer[]): OddsValidation {
   };
 }
 
+// ------------------------------------------------------------------ held-out evidence per term
+
+/** The multiplicative miss of one value fit held out, for a feature set: leave one out and forward. */
+function holdoutValue(comps: Comp[], features: (c: Comp) => number[]): { loo: number; walkForward: number } {
+  const n = comps.length;
+  const rows = comps.map(features);
+  const y = comps.map((c) => Math.log(c.multiple));
+  let loo = 0;
+  for (let i = 0; i < n; i++) {
+    const keep: number[] = [];
+    for (let j = 0; j < n; j++) if (j !== i) keep.push(j);
+    const coef = ols(keep.map((j) => rows[j]!), keep.map((j) => y[j]!));
+    const pred = clamp(Math.exp(rows[i]!.reduce((s, v, k) => s + v * coef[k]!, 0)), MULTIPLE_MIN, MULTIPLE_MAX);
+    loo += Math.log(miss(pred, comps[i]!.multiple));
+  }
+  let wf = 0;
+  let wfN = 0;
+  for (const fold of walkForwardFolds(n)) {
+    const coef = ols(fold.train.map((j) => rows[j]!), fold.train.map((j) => y[j]!));
+    for (const j of fold.test) {
+      const pred = clamp(Math.exp(rows[j]!.reduce((s, v, k) => s + v * coef[k]!, 0)), MULTIPLE_MIN, MULTIPLE_MAX);
+      wf += Math.log(miss(pred, comps[j]!.multiple));
+      wfN++;
+    }
+  }
+  return { loo: Math.exp(loo / n), walkForward: Math.exp(wf / Math.max(1, wfN)) };
+}
+
+/** The three value terms as they entered, with the held-out miss each state of the model earned. */
+export function valueTermEvidence(comps: Comp[]): TermEvidence[] {
+  const final = validateValue(comps);
+  const size = holdoutValue(comps, (c) => [1, Math.log(c.tvl / 1e8)]);
+  const age = holdoutValue(comps, (c) => [1, Math.log(c.tvl / 1e8), c.growth, Math.log(Math.max(c.ageYears, MIN_AGE_YEARS))]);
+  const r = (v: number): number => Math.round(v * 1000) / 1000;
+  return [
+    { term: 'Constant multiple (flat)', added: 'baseline', loo: r(final.flatLoo), walk_forward: r(final.flatWalkForward), verdict: 'baseline' },
+    { term: 'Size · ln(TVL / $100M)', added: '1st', loo: r(size.loo), walk_forward: r(size.walkForward), verdict: 'kept' },
+    { term: '7-day growth', added: '2nd', loo: r(final.loo), walk_forward: r(final.walkForward), verdict: 'kept' },
+    { term: 'No-token age · ln(years)', added: '3rd', loo: r(age.loo), walk_forward: r(age.walkForward), verdict: 'dropped' },
+  ];
+}
+
+/** The Brier score of a logistic fit held out, for a feature set: leave one out and forward. */
+function holdoutOdds(peers: Peer[], features: (p: Peer) => number[]): { loo: number; walkForward: number } {
+  const n = peers.length;
+  const rows = peers.map(features);
+  const y = peers.map((p) => p.hasToken);
+  let loo = 0;
+  for (let i = 0; i < n; i++) {
+    const keep: number[] = [];
+    for (let j = 0; j < n; j++) if (j !== i) keep.push(j);
+    const fit = fitOdds(keep.map((j) => peers[j]!));
+    const p = clamp(sigmoid(rows[i]!.reduce((s, v, k) => s + v * fit.coef[k]!, 0)), 0.01, 0.99);
+    loo += (p - y[i]!) ** 2;
+  }
+  let wf = 0;
+  let wfN = 0;
+  for (const fold of walkForwardFolds(n)) {
+    const fit = fitOdds(fold.train.map((j) => peers[j]!));
+    for (const j of fold.test) {
+      const p = clamp(sigmoid(rows[j]!.reduce((s, v, k) => s + v * fit.coef[k]!, 0)), 0.01, 0.99);
+      wf += (p - y[j]!) ** 2;
+      wfN++;
+    }
+  }
+  return { loo: loo / n, walkForward: wf / Math.max(1, wfN) };
+}
+
+/** Age, then age plus the size term that failed the forward test, against the base rate. */
+export function oddsTermEvidence(peers: Peer[]): TermEvidence[] {
+  const final = validateOdds(peers);
+  const size = holdoutOdds(peers, (p) => [1, Math.log(Math.max(p.ageYears, MIN_AGE_YEARS)), Math.log(p.tvl / 1e8)]);
+  const r = (v: number): number => Math.round(v * 10000) / 10000;
+  return [
+    { term: 'Base rate', added: 'baseline', loo: r(final.brierBase), walk_forward: r(final.brierBase), verdict: 'baseline' },
+    { term: 'No-token age · ln(years)', added: '1st', loo: r(final.brierLoo), walk_forward: r(final.brierWalkForward), verdict: 'kept' },
+    { term: 'Size · ln(TVL / $100M)', added: '2nd', loo: r(size.loo), walk_forward: r(size.walkForward), verdict: 'dropped' },
+  ];
+}
+
+/** Whether a central band built around a held-out prediction held the comp's actual multiple. */
+function bandHits(train: Comp[], tests: Comp[], rounds: number, rand: () => number): { hit80: number; hit95: number; n: number } {
+  const preds: number[][] = tests.map(() => []);
+  for (let r = 0; r < rounds; r++) {
+    const sample: Comp[] = [];
+    for (let i = 0; i < train.length; i++) sample.push(train[Math.floor(rand() * train.length)]!);
+    const fit = fitValue(sample);
+    for (let j = 0; j < tests.length; j++) preds[j]!.push(launchMultiple(fit, tests[j]!.tvl, tests[j]!.growth));
+  }
+  let hit80 = 0;
+  let hit95 = 0;
+  for (let j = 0; j < tests.length; j++) {
+    const s = preds[j]!.sort((a, b) => a - b);
+    const actual = tests[j]!.multiple;
+    if (actual >= quantile(s, 0.1) && actual <= quantile(s, 0.9)) hit80++;
+    if (actual >= quantile(s, 0.025) && actual <= quantile(s, 0.975)) hit95++;
+  }
+  return { hit80, hit95, n: tests.length };
+}
+
+/**
+ * Is the printed range honest? A band of the same shape is built around each held-out comp's
+ * prediction from bootstrap refits of its training comps, then asked whether the comp's actual
+ * multiple fell inside. The answer is measured, not assumed to equal the nominal width.
+ */
+export function bandCoverage(comps: Comp[], rounds = 60): BandCoverage {
+  const rand = prng(0x1bad);
+  const n = comps.length;
+  let loo80 = 0;
+  let loo95 = 0;
+  for (let i = 0; i < n; i++) {
+    const train: Comp[] = [];
+    for (let j = 0; j < n; j++) if (j !== i) train.push(comps[j]!);
+    const hit = bandHits(train, [comps[i]!], rounds, rand);
+    loo80 += hit.hit80;
+    loo95 += hit.hit95;
+  }
+  let wf80 = 0;
+  let wf95 = 0;
+  let wfN = 0;
+  for (const fold of walkForwardFolds(n)) {
+    const train = fold.train.map((j) => comps[j]!);
+    const tests = fold.test.map((j) => comps[j]!);
+    const hit = bandHits(train, tests, rounds, rand);
+    wf80 += hit.hit80;
+    wf95 += hit.hit95;
+    wfN += hit.n;
+  }
+  const r = (v: number): number => Math.round(v * 1000) / 1000;
+  return {
+    nominal80: 0.8,
+    nominal95: 0.95,
+    loo80: r(loo80 / n),
+    loo95: r(loo95 / n),
+    wf80: r(wf80 / Math.max(1, wfN)),
+    wf95: r(wf95 / Math.max(1, wfN)),
+  };
+}
+
+/** P10, P25, P75 and P90 of each protocol's implied value across the same 200 bootstrap refits. */
+export function bootstrapBands(
+  comps: Comp[],
+  odds: Fit,
+  boards: { slug: string; tvl: number; growth: number; age: number }[],
+  rounds: number,
+): Map<string, [number, number, number, number]> {
+  const rand = prng(0x5eed);
+  const values = new Map<string, number[]>(boards.map((b) => [b.slug, []]));
+  for (let r = 0; r < rounds; r++) {
+    const sample: Comp[] = [];
+    for (let i = 0; i < comps.length; i++) sample.push(comps[Math.floor(rand() * comps.length)]!);
+    const fit = fitValue(sample);
+    for (const b of boards) {
+      values.get(b.slug)!.push(launchMultiple(fit, b.tvl, b.growth) * b.tvl * tokenOdds(odds, b.age));
+    }
+  }
+  const out = new Map<string, [number, number, number, number]>();
+  for (const [slug, list] of values) {
+    list.sort((a, b) => a - b);
+    out.set(slug, [
+      Math.round(quantile(list, 0.1)),
+      Math.round(quantile(list, 0.25)),
+      Math.round(quantile(list, 0.75)),
+      Math.round(quantile(list, 0.9)),
+    ]);
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ farm plans
 
 /** How long a position should stay open to count in more than one snapshot. */
@@ -571,19 +777,23 @@ export function stepText(text: string, cost: string, time: string): string {
   return s;
 }
 
-/** A protocol's plan: seven steps, each an action, a cost and a time. Derived, never listed by name. */
+/** A protocol's plan: ten steps, each an action, a cost and a time. Derived, never listed by name. */
 export function farmPlan(p: Protocol, ageYr: number | null, ticket: number, holdDays: number): string[] {
   const chain = p.chains.length > 0 ? p.chains[0]! : 'its main chain';
   const size = ticket;
+  const dollars = `$${size.toLocaleString('en-US')}`;
   const weekly = Math.max(1, Math.round(holdDays / 7));
   return [
-    stepText(`Create a fresh wallet on ${chain} that holds only the money you plan to farm, and back up its seed phrase offline.`, 'about $2 of gas for the first transaction', '10 minutes'),
-    stepText(actionFor(p, size, chain), `$${size.toLocaleString('en-US')} of capital, and about $4 to $12 of gas`, '20 minutes to set up'),
-    stepText(`Make one qualifying action a week for ${weekly} weeks: a deposit, a borrow, a swap or a governance vote, using the same wallet each time.`, 'about $2 of gas a week', `${weekly * 10} minutes in all`),
-    stepText(`Keep the position open for ${holdDays} days so your activity is counted in more than one of ${p.name}'s snapshots.`, `the $${size.toLocaleString('en-US')} stays at work in the protocol`, `${holdDays} days`),
-    stepText(`Read ${p.name}'s own docs and points page for its airdrop terms, and note whether it counts deposits, volume or referrals.`, 'nothing but the reading', '20 minutes'),
-    stepText(`Before you withdraw, claim only from the link ${p.name} publishes on its own site; never pay a fee to claim.`, 'no fee to check the claim page', '10 minutes'),
-    stepText(`Log the wallet address, every transaction hash, the dates and the amounts, so the position can be repeated or unwound cleanly.`, 'nothing but the log', '5 minutes'),
+    stepText(`Set up a fresh wallet on ${chain} that holds only the money you plan to farm, and back up its seed phrase offline.`, 'about $2 of gas for the first transaction', '10 minutes'),
+    stepText(`Verify ${p.name} first: reach it from its own docs and a block explorer, not from a search ad or a direct message, and check the name against the slug ${p.slug}.`, 'nothing but the check', '15 minutes'),
+    stepText(`Fund the wallet with ${dollars} and keep about $25 of ${chain} gas beside it, so no step waits on a top-up.`, 'a bridge or withdrawal fee of about $2 to $20', '20 minutes'),
+    stepText(`Assess the risk before depositing: read ${p.name}'s audits and docs, note any lock-up or withdrawal delay, and confirm you can leave ${dollars} in place for ${holdDays} days.`, 'nothing but the reading', '30 minutes'),
+    stepText(actionFor(p, size, chain), `${dollars} of capital, and about $4 to $12 of gas`, '20 minutes to set up'),
+    stepText(`Deepen the position with one second action on ${p.name} over ${chain} — a borrow, a swap or a governance vote — using the same wallet so both count.`, 'about $3 of gas', '20 minutes'),
+    stepText(`Make one qualifying action a week for ${weekly} weeks on ${p.name}, same wallet each time, and keep the position open rather than moving it between wallets.`, 'about $2 of gas a week', `${weekly * 10} minutes in all`),
+    stepText(`Set the exit rules now: leave if ${p.name}'s TVL halves, its terms change, or ${holdDays} days pass with no token news, and withdraw in one transaction.`, 'about $3 to $8 of withdrawal gas', '10 minutes to set up the rules'),
+    stepText('Log the wallet address, every transaction hash, the dates and the amounts, so the position can be repeated, reported or unwound cleanly.', 'nothing but the log', '10 minutes'),
+    stepText(`Review the position at day ${Math.max(7, Math.round(holdDays / 2))}: claim only from the page ${p.name} publishes on its own site, never pay a fee to claim, and reconcile the log.`, 'no fee to check the claim page', '20 minutes'),
   ];
 }
 
@@ -651,6 +861,15 @@ export function splitLanes(s: Snapshot): LanesResult {
   }
   const above = rankable.filter((p) => p.tvl_usd >= s.floor_usd);
   const early = rankable.filter((p) => p.tvl_usd < s.floor_usd);
+  // The set-aside lane split by the first reason productReason gives, so the four parts add up.
+  const aside = { bridge: 0, liquid_staking: 0, exchange: 0, versioned: 0 };
+  for (const p of setAside) {
+    const cat = p.category ?? '';
+    if (cat === 'CEX' || EXCHANGE.test(p.name)) aside.exchange++;
+    else if (cat === 'Liquid Staking' || cat === 'Liquid Restaking' || cat === 'Restaked BTC') aside.liquid_staking++;
+    else if (cat === 'Bridge' || cat === 'Canonical Bridge') aside.bridge++;
+    else aside.versioned++;
+  }
   const lanes: Lanes = {
     total: s.protocols.length,
     rankable: rankable.length,
@@ -661,6 +880,12 @@ export function splitLanes(s: Snapshot): LanesResult {
     live_priced_comps: live.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.category !== 'CEX').length,
     live_dated_comps: live.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.listed_at !== null && p.category !== 'CEX').length,
     set_aside: setAside.length,
+    token_trades: live.filter((p) => p.mcap_usd !== null).length,
+    token_recorded: live.filter((p) => p.mcap_usd === null).length,
+    out_bridge: aside.bridge,
+    out_liquid_staking: aside.liquid_staking,
+    out_exchange: aside.exchange,
+    out_versioned: aside.versioned,
   };
   return { lanes, rankable, setAside, live };
 }
@@ -767,11 +992,14 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : 1));
 
   // The bootstrap re-ranks the same board under refits of the value model: a rank is a range, not a point.
-  const bootstrap = bootstrapRanks(s, comps, oddsFit, scored.map((x) => ({ slug: x.p.slug, tvl: x.p.tvl_usd, growth: x.growth, age: x.ageYr })), rounds);
+  const boardInputs = scored.map((x) => ({ slug: x.p.slug, tvl: x.p.tvl_usd, growth: x.growth, age: x.ageYr }));
+  const bootstrap = bootstrapRanks(s, comps, oddsFit, boardInputs, rounds);
+  const bands = bootstrapBands(comps, oddsFit, boardInputs, rounds);
 
   const rows: BoardRow[] = scored.map((x, i) => {
     const economics = farmEconomics({ tvl_usd: x.p.tvl_usd, implied_value_usd: x.implied, odds: x.odds, age_years: x.days === null ? null : x.ageYr }, controls.ticket, controls.drop, controls.tbill);
     const range = bootstrap.get(x.p.slug) ?? [i + 1, i + 1];
+    const band = bands.get(x.p.slug) ?? [0, 0, 0, 0];
     return {
       rank: i + 1,
       slug: x.p.slug,
@@ -793,6 +1021,10 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
       rank_high: range[1]!,
       watchlist: watchlist.has(x.p.slug),
       farm_steps: farmPlan(x.p, x.days === null ? null : x.ageYr, controls.ticket, economics.holdDays),
+      implied_p10_usd: band[0]!,
+      implied_p25_usd: band[1]!,
+      implied_p75_usd: band[2]!,
+      implied_p90_usd: band[3]!,
     };
   });
 
@@ -801,8 +1033,7 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
   const liveHead = live
     .filter((p) => p.mcap_usd !== null)
     .sort((a, b) => b.mcap_usd! - a.mcap_usd! || (a.slug < b.slug ? -1 : 1))
-    .slice(0, 24)
-    .map((p) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd! }));
+    .map((p) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd!, growth: modelGrowth(p.change_7d) }));
 
   const model: ModelCard = {
     version: MODEL_VERSION,
@@ -817,6 +1048,8 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
       flat_walk_forward: round(valueValidation.flatWalkForward, 3),
       flat_multiple: round(valueValidation.flatMultiple, 3),
       clamp: [MULTIPLE_MIN, MULTIPLE_MAX],
+      terms: valueTermEvidence(comps),
+      coverage: bandCoverage(comps),
     },
     odds: {
       name: 'two-year forward odds',
@@ -827,6 +1060,7 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
       brier_loo: round(oddsValidation.brierLoo, 4),
       brier_walk_forward: round(oddsValidation.brierWalkForward, 4),
       brier_base: round(oddsValidation.brierBase, 4),
+      terms: oddsTermEvidence(peers),
     },
   };
 
