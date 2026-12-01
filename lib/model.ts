@@ -491,9 +491,9 @@ const oddsFeatures = (p: { ageYears: number }): number[] => [1, Math.log(Math.ma
 
 const sigmoid = (z: number): number => 1 / (1 + Math.exp(-z));
 
-/** Fit the odds model (logistic regression) by Newton-Raphson / IRLS. */
-export function fitOdds(peers: Peer[]): Fit {
-  const rows = peers.map(oddsFeatures);
+/** Fit a logistic model (Newton-Raphson / IRLS) on any feature set the caller supplies. */
+function fitLogistic(peers: Peer[], features: (p: Peer) => number[]): Fit {
+  const rows = peers.map(features);
   const y = peers.map((p) => p.hasToken);
   const k = rows[0]!.length;
   let coef = new Array<number>(k).fill(0);
@@ -522,6 +522,11 @@ export function fitOdds(peers: Peer[]): Fit {
   const mean = y.reduce((s, v) => s + v, 0) / y.length;
   const ll0 = y.length * (mean * Math.log(mean || 1e-12) + (1 - mean) * Math.log(1 - mean || 1e-12));
   return { coef, n: peers.length, r2: 1 - ll / ll0 };
+}
+
+/** Fit the odds model (logistic regression) by Newton-Raphson / IRLS. */
+export function fitOdds(peers: Peer[]): Fit {
+  return fitLogistic(peers, oddsFeatures);
 }
 
 /** The fitted share of peers that record a token by a given age: the cumulative curve R(age). */
@@ -626,14 +631,14 @@ function holdoutOdds(peers: Peer[], features: (p: Peer) => number[]): { loo: num
   for (let i = 0; i < n; i++) {
     const keep: number[] = [];
     for (let j = 0; j < n; j++) if (j !== i) keep.push(j);
-    const fit = fitOdds(keep.map((j) => peers[j]!));
+    const fit = fitLogistic(keep.map((j) => peers[j]!), features);
     const p = clamp(sigmoid(rows[i]!.reduce((s, v, k) => s + v * fit.coef[k]!, 0)), 0.01, 0.99);
     loo += (p - y[i]!) ** 2;
   }
   let wf = 0;
   let wfN = 0;
   for (const fold of walkForwardFolds(n)) {
-    const fit = fitOdds(fold.train.map((j) => peers[j]!));
+    const fit = fitLogistic(fold.train.map((j) => peers[j]!), features);
     for (const j of fold.test) {
       const p = clamp(sigmoid(rows[j]!.reduce((s, v, k) => s + v * fit.coef[k]!, 0)), 0.01, 0.99);
       wf += (p - y[j]!) ** 2;
@@ -865,9 +870,9 @@ export function splitLanes(s: Snapshot): LanesResult {
   const aside = { bridge: 0, liquid_staking: 0, exchange: 0, versioned: 0 };
   for (const p of setAside) {
     const cat = p.category ?? '';
-    if (cat === 'CEX' || EXCHANGE.test(p.name)) aside.exchange++;
+    if (cat === 'Bridge' || cat === 'Canonical Bridge') aside.bridge++;
     else if (cat === 'Liquid Staking' || cat === 'Liquid Restaking' || cat === 'Restaked BTC') aside.liquid_staking++;
-    else if (cat === 'Bridge' || cat === 'Canonical Bridge') aside.bridge++;
+    else if (cat === 'CEX' || EXCHANGE.test(p.name)) aside.exchange++;
     else aside.versioned++;
   }
   const lanes: Lanes = {
