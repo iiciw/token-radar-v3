@@ -56,6 +56,10 @@ export interface Fit {
   n: number;
   /** The label's spread the fit explains, 0..1. */
   r2: number;
+  /** The category dummies a value fit reads, in coefficient order; absent for the odds fit. */
+  categories?: string[];
+  /** The ridge penalty the value fit used on every non-intercept coefficient. */
+  ridge?: number;
 }
 
 /** How the value model did when it was asked to predict protocols it had not seen. */
@@ -92,6 +96,8 @@ export interface Comp {
   growth: number;
   ageYears: number;
   multiple: number;
+  /** DefiLlama's category, the value model's family dummy. */
+  category: string | null;
 }
 
 /** One dated peer for the odds fit, with the label the snapshot records. */
@@ -100,6 +106,10 @@ export interface Peer {
   tvl: number;
   ageYears: number;
   hasToken: 0 | 1;
+  /** DefiLlama's category, the odds model's family dummy. */
+  category: string | null;
+  /** The winsorized seven-day TVL growth the odds curve reads. */
+  growth: number;
 }
 
 /** A farm verdict, from the expected net value of the plan per hour of work. */
@@ -206,9 +216,13 @@ export interface ModelCard {
   value: {
     name: string; coef: number[]; n: number; r2: number; loo: number; walk_forward: number;
     flat_loo: number; flat_walk_forward: number; flat_multiple: number; clamp: [number, number];
+    categories: string[]; ridge: number;
     terms: TermEvidence[]; coverage: BandCoverage;
   };
-  odds: { name: string; coef: number[]; n: number; window_years: number; base_rate: number; brier_loo: number; brier_walk_forward: number; brier_base: number; terms: TermEvidence[] };
+  odds: {
+    name: string; coef: number[]; n: number; window_years: number; base_rate: number; brier_loo: number;
+    brier_walk_forward: number; brier_base: number; categories: string[]; ridge: number; terms: TermEvidence[];
+  };
 }
 
 /** Everything the page renders: the board, the model card, the lanes and the live lane's head. */
@@ -233,7 +247,7 @@ export class SnapshotError extends Error {
 
 const DAY_MS = 86_400_000;
 const YEAR_DAYS = 365.25;
-export const MODEL_VERSION = 'radar-7';
+export const MODEL_VERSION = 'radar-8';
 export const MIN_AGE_YEARS = 1 / 12;
 export const UNKNOWN_AGE_YEARS = 0.5;
 export const MULTIPLE_MIN = 0.01;
@@ -369,27 +383,63 @@ export function valueComps(s: Snapshot): Comp[] {
     const mult = p.mcap_usd / p.tvl_usd;
     if (mult < 0.01 || mult > 100) continue;
     const age = ageYears(s.as_of, p.listed_at)!;
-    out.push({ slug: p.slug, tvl: p.tvl_usd, growth: modelGrowth(p.change_7d), ageYears: age, multiple: mult });
+    out.push({ slug: p.slug, tvl: p.tvl_usd, growth: modelGrowth(p.change_7d), ageYears: age, multiple: mult, category: p.category });
   }
   return out.sort((a, b) => a.ageYears - b.ageYears || (a.slug < b.slug ? -1 : 1));
 }
 
-/** The feature row the value model reads: intercept, size, growth. */
-function valueFeatures(c: { tvl: number; growth: number }): number[] {
-  return [1, Math.log(c.tvl / 1e8), c.growth];
+/** The ridge penalty on every value coefficient but the intercept, chosen on the held-out tests. */
+export const VALUE_RIDGE = 8;
+/** A category is a family dummy only when this many comps carry it. */
+export const VALUE_CAT_MIN_COMPS = 3;
+
+/** The category families the value fit reads: DefiLlama categories carried by enough comps. */
+export function valueCategories(comps: Comp[]): string[] {
+  const count = new Map<string, number>();
+  for (const c of comps) {
+    if (c.category === null) continue;
+    count.set(c.category, (count.get(c.category) ?? 0) + 1);
+  }
+  return [...count.entries()]
+    .filter(([, n]) => n >= VALUE_CAT_MIN_COMPS)
+    .map(([name]) => name)
+    .sort();
 }
 
-/** Fit the launch multiple on comps. */
-export function fitValue(comps: Comp[]): Fit {
-  const rows = comps.map(valueFeatures);
+/** The feature row the value model reads: intercept, size, growth, then the family dummies. */
+function valueFeatures(c: { tvl: number; growth: number; category: string | null }, cats: string[]): number[] {
+  const row = [1, Math.log(c.tvl / 1e8), c.growth];
+  for (const cat of cats) row.push(c.category === cat ? 1 : 0);
+  return row;
+}
+
+/** Least squares with a ridge penalty on every coefficient but the intercept. */
+function ridgeOls(rows: number[][], y: number[], lambda: number): number[] {
+  const k = rows[0]!.length;
+  const A = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  const b = new Array<number>(k).fill(0);
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!;
+    for (let a = 0; a < k; a++) {
+      b[a] += r[a]! * y[i]!;
+      for (let c = 0; c < k; c++) A[a]![c] = A[a]![c]! + r[a]! * r[c]!;
+    }
+  }
+  for (let a = 1; a < k; a++) A[a]![a] = A[a]![a]! + lambda;
+  return solve(A, b);
+}
+
+/** Fit the launch multiple on comps: size, growth and a ridge-shrunk category family. */
+export function fitValue(comps: Comp[], cats: string[] = valueCategories(comps)): Fit {
+  const rows = comps.map((c) => valueFeatures(c, cats));
   const y = comps.map((c) => Math.log(c.multiple));
-  const coef = ols(rows, y);
-  return { coef, n: comps.length, r2: rSquared(rows, y, coef) };
+  const coef = ridgeOls(rows, y, VALUE_RIDGE);
+  return { coef, n: comps.length, r2: rSquared(rows, y, coef), categories: cats, ridge: VALUE_RIDGE };
 }
 
 /** The launch multiple one protocol gets: the fitted exponential, clamped. */
-export function launchMultiple(fit: Fit, tvl: number, growth: number): number {
-  const x = valueFeatures({ tvl, growth });
+export function launchMultiple(fit: Fit, tvl: number, growth: number, category: string | null = null): number {
+  const x = valueFeatures({ tvl, growth, category }, fit.categories ?? []);
   const lnM = fit.coef.reduce((s, c, i) => s + c * x[i]!, 0);
   return clamp(Math.exp(lnM), MULTIPLE_MIN, MULTIPLE_MAX);
 }
@@ -415,17 +465,17 @@ function walkForwardFolds(n: number): { train: number[]; test: number[] }[] {
 }
 
 /** Hold the value fit to comps it did not see: leave one out and walk-forward. */
-export function validateValue(comps: Comp[]): ValueValidation {
+export function validateValue(comps: Comp[], cats: string[] = valueCategories(comps)): ValueValidation {
   const n = comps.length;
   if (n < 24) throw new Error('validateValue: too few comps to validate');
   const y = comps.map((c) => Math.log(c.multiple));
-  const rows = comps.map(valueFeatures);
+  const rows = comps.map((c) => valueFeatures(c, cats));
   let looSum = 0;
   let flatLooSum = 0;
   for (let i = 0; i < n; i++) {
     const keep: number[] = [];
     for (let j = 0; j < n; j++) if (j !== i) keep.push(j);
-    const coef = ols(keep.map((j) => rows[j]!), keep.map((j) => y[j]!));
+    const coef = ridgeOls(keep.map((j) => rows[j]!), keep.map((j) => y[j]!), VALUE_RIDGE);
     const pred = clamp(
       Math.exp(rows[i]!.reduce((s, v, k) => s + v * coef[k]!, 0)),
       MULTIPLE_MIN,
@@ -439,7 +489,7 @@ export function validateValue(comps: Comp[]): ValueValidation {
   let wfN = 0;
   let flatWfSum = 0;
   for (const fold of walkForwardFolds(n)) {
-    const coef = ols(fold.train.map((j) => rows[j]!), fold.train.map((j) => y[j]!));
+    const coef = ridgeOls(fold.train.map((j) => rows[j]!), fold.train.map((j) => y[j]!), VALUE_RIDGE);
     const trainMean = fold.train.reduce((s, j) => s + y[j]!, 0) / fold.train.length;
     const flat = clamp(Math.exp(trainMean), MULTIPLE_MIN, MULTIPLE_MAX);
     for (const j of fold.test) {
@@ -481,18 +531,40 @@ export function oddsPeers(s: Snapshot): Peer[] {
     const age = ageYears(s.as_of, p.listed_at);
     if (age === null) continue;
     if (p.category !== null && PRODUCT_CATEGORIES.has(p.category)) continue;
-    out.push({ slug: p.slug, tvl: p.tvl_usd, ageYears: age, hasToken: p.gecko_id !== null || p.symbol !== null || p.mcap_usd !== null ? 1 : 0 });
+    out.push({ slug: p.slug, tvl: p.tvl_usd, ageYears: age, hasToken: p.gecko_id !== null || p.symbol !== null || p.mcap_usd !== null ? 1 : 0, category: p.category, growth: modelGrowth(p.change_7d) });
   }
   return out.sort((a, b) => a.ageYears - b.ageYears || (a.slug < b.slug ? -1 : 1));
 }
 
-/** The feature row the odds curve reads: intercept and age. Size was tested and did not survive. */
-const oddsFeatures = (p: { ageYears: number }): number[] => [1, Math.log(Math.max(p.ageYears, MIN_AGE_YEARS))];
+/** The ridge penalty on every odds coefficient but the intercept, chosen on the held-out tests. */
+export const ODDS_RIDGE = 128;
+/** A category is a family dummy only when this many dated peers carry it. */
+export const ODDS_CAT_MIN_PEERS = 8;
+
+/** The category families the odds curve reads: DefiLlama categories carried by enough peers. */
+export function oddsCategories(peers: Peer[]): string[] {
+  const count = new Map<string, number>();
+  for (const p of peers) {
+    if (p.category === null) continue;
+    count.set(p.category, (count.get(p.category) ?? 0) + 1);
+  }
+  return [...count.entries()]
+    .filter(([, n]) => n >= ODDS_CAT_MIN_PEERS)
+    .map(([name]) => name)
+    .sort();
+}
+
+/** The feature row the odds curve reads: intercept, age, growth, then the family dummies. */
+function oddsFeatures(p: { ageYears: number; growth: number; category: string | null }, cats: string[]): number[] {
+  const row = [1, Math.log(Math.max(p.ageYears, MIN_AGE_YEARS)), p.growth];
+  for (const cat of cats) row.push(p.category === cat ? 1 : 0);
+  return row;
+}
 
 const sigmoid = (z: number): number => 1 / (1 + Math.exp(-z));
 
 /** Fit a logistic model (Newton-Raphson / IRLS) on any feature set the caller supplies. */
-function fitLogistic(peers: Peer[], features: (p: Peer) => number[]): Fit {
+function fitLogistic(peers: Peer[], features: (p: Peer) => number[], lambda = 0): Fit {
   const rows = peers.map(features);
   const y = peers.map((p) => p.hasToken);
   const k = rows[0]!.length;
@@ -510,6 +582,7 @@ function fitLogistic(peers: Peer[], features: (p: Peer) => number[]): Fit {
         for (let c = 0; c < k; c++) A[a]![c] = A[a]![c]! + w * r[a]! * r[c]!;
       }
     }
+    for (let a = 1; a < k; a++) A[a]![a] = A[a]![a]! + lambda;
     const step = solve(A, b);
     coef = coef.map((c, i) => c + step[i]!);
     if (Math.max(...step.map(Math.abs)) < 1e-9) break;
@@ -524,14 +597,17 @@ function fitLogistic(peers: Peer[], features: (p: Peer) => number[]): Fit {
   return { coef, n: peers.length, r2: 1 - ll / ll0 };
 }
 
-/** Fit the odds model (logistic regression) by Newton-Raphson / IRLS. */
-export function fitOdds(peers: Peer[]): Fit {
-  return fitLogistic(peers, oddsFeatures);
+/** Fit the odds model (logistic regression, ridge-shrunk family dummies). */
+export function fitOdds(peers: Peer[], cats: string[] = oddsCategories(peers)): Fit {
+  const fit = fitLogistic(peers, (p) => oddsFeatures(p, cats), ODDS_RIDGE);
+  fit.categories = cats;
+  fit.ridge = ODDS_RIDGE;
+  return fit;
 }
 
 /** The fitted share of peers that record a token by a given age: the cumulative curve R(age). */
-export function tokenRateBy(fit: Fit, ageYr: number): number {
-  const x = oddsFeatures({ ageYears: ageYr });
+export function tokenRateBy(fit: Fit, ageYr: number, category: string | null = null): number {
+  const x = oddsFeatures({ ageYears: ageYr, growth: 0, category }, fit.categories ?? []);
   return clamp(sigmoid(fit.coef.reduce((s, c, i) => s + c * x[i]!, 0)), 1e-6, 1 - 1e-6);
 }
 
@@ -539,30 +615,34 @@ export function tokenRateBy(fit: Fit, ageYr: number): number {
  * The two-year forward chance: of the protocols still tokenless at their current age, the share the
  * peers' curve says record one over the next two years. R itself is cumulative, not a two-year chance.
  */
-export function tokenOdds(fit: Fit, ageYr: number): number {
-  const rNow = tokenRateBy(fit, ageYr);
-  const rLater = tokenRateBy(fit, ageYr + ODDS_WINDOW_YEARS);
+export function tokenOdds(fit: Fit, ageYr: number, category: string | null = null, growth = 0): number {
+  const x = (age: number): number => {
+    const row = oddsFeatures({ ageYears: age, growth, category }, fit.categories ?? []);
+    return clamp(sigmoid(fit.coef.reduce((s, c, i) => s + c * row[i]!, 0)), 1e-6, 1 - 1e-6);
+  };
+  const rNow = x(ageYr);
+  const rLater = x(ageYr + ODDS_WINDOW_YEARS);
   return clamp((rLater - rNow) / (1 - rNow), ODDS_MIN, ODDS_MAX);
 }
 
 /** Hold the odds fit to peers it did not see: leave one out, walk-forward, against the base rate. */
-export function validateOdds(peers: Peer[]): OddsValidation {
+export function validateOdds(peers: Peer[], cats: string[] = oddsCategories(peers)): OddsValidation {
   const n = peers.length;
   if (n < 40) throw new Error('validateOdds: too few peers');
   const y = peers.map((p) => p.hasToken);
-  const rows = peers.map(oddsFeatures);
+  const rows = peers.map((p) => oddsFeatures(p, cats));
   let loo = 0;
   for (let i = 0; i < n; i++) {
     const keep: number[] = [];
     for (let j = 0; j < n; j++) if (j !== i) keep.push(j);
-    const fit = fitOdds(keep.map((j) => peers[j]!));
+    const fit = fitOdds(keep.map((j) => peers[j]!), cats);
     const p = clamp(sigmoid(rows[i]!.reduce((s, v, k) => s + v * fit.coef[k]!, 0)), 0.01, 0.99);
     loo += (p - y[i]!) ** 2;
   }
   let wfSum = 0;
   let wfN = 0;
   for (const fold of walkForwardFolds(n)) {
-    const fit = fitOdds(fold.train.map((j) => peers[j]!));
+    const fit = fitOdds(fold.train.map((j) => peers[j]!), cats);
     for (const j of fold.test) {
       const p = clamp(sigmoid(rows[j]!.reduce((s, v, k) => s + v * fit.coef[k]!, 0)), 0.01, 0.99);
       wfSum += (p - y[j]!) ** 2;
@@ -583,7 +663,7 @@ export function validateOdds(peers: Peer[]): OddsValidation {
 // ------------------------------------------------------------------ held-out evidence per term
 
 /** The multiplicative miss of one value fit held out, for a feature set: leave one out and forward. */
-function holdoutValue(comps: Comp[], features: (c: Comp) => number[]): { loo: number; walkForward: number } {
+function holdoutValue(comps: Comp[], features: (c: Comp) => number[], lambda = 0): { loo: number; walkForward: number } {
   const n = comps.length;
   const rows = comps.map(features);
   const y = comps.map((c) => Math.log(c.multiple));
@@ -591,14 +671,14 @@ function holdoutValue(comps: Comp[], features: (c: Comp) => number[]): { loo: nu
   for (let i = 0; i < n; i++) {
     const keep: number[] = [];
     for (let j = 0; j < n; j++) if (j !== i) keep.push(j);
-    const coef = ols(keep.map((j) => rows[j]!), keep.map((j) => y[j]!));
+    const coef = ridgeOls(keep.map((j) => rows[j]!), keep.map((j) => y[j]!), lambda);
     const pred = clamp(Math.exp(rows[i]!.reduce((s, v, k) => s + v * coef[k]!, 0)), MULTIPLE_MIN, MULTIPLE_MAX);
     loo += Math.log(miss(pred, comps[i]!.multiple));
   }
   let wf = 0;
   let wfN = 0;
   for (const fold of walkForwardFolds(n)) {
-    const coef = ols(fold.train.map((j) => rows[j]!), fold.train.map((j) => y[j]!));
+    const coef = ridgeOls(fold.train.map((j) => rows[j]!), fold.train.map((j) => y[j]!), lambda);
     for (const j of fold.test) {
       const pred = clamp(Math.exp(rows[j]!.reduce((s, v, k) => s + v * coef[k]!, 0)), MULTIPLE_MIN, MULTIPLE_MAX);
       wf += Math.log(miss(pred, comps[j]!.multiple));
@@ -610,20 +690,24 @@ function holdoutValue(comps: Comp[], features: (c: Comp) => number[]): { loo: nu
 
 /** The three value terms as they entered, with the held-out miss each state of the model earned. */
 export function valueTermEvidence(comps: Comp[]): TermEvidence[] {
-  const final = validateValue(comps);
+  const cats = valueCategories(comps);
+  const final = validateValue(comps, cats);
   const size = holdoutValue(comps, (c) => [1, Math.log(c.tvl / 1e8)]);
-  const age = holdoutValue(comps, (c) => [1, Math.log(c.tvl / 1e8), c.growth, Math.log(Math.max(c.ageYears, MIN_AGE_YEARS))]);
+  const growth = holdoutValue(comps, (c) => [1, Math.log(c.tvl / 1e8), c.growth]);
+  const category = holdoutValue(comps, (c) => valueFeatures(c, cats), VALUE_RIDGE);
+  const age = holdoutValue(comps, (c) => [...valueFeatures(c, cats), Math.log(Math.max(c.ageYears, MIN_AGE_YEARS))], VALUE_RIDGE);
   const r = (v: number): number => Math.round(v * 1000) / 1000;
   return [
     { term: 'Constant multiple (flat)', added: 'baseline', loo: r(final.flatLoo), walk_forward: r(final.flatWalkForward), verdict: 'baseline' },
     { term: 'Size · ln(TVL / $100M)', added: '1st', loo: r(size.loo), walk_forward: r(size.walkForward), verdict: 'kept' },
-    { term: '7-day growth', added: '2nd', loo: r(final.loo), walk_forward: r(final.walkForward), verdict: 'kept' },
-    { term: 'No-token age · ln(years)', added: '3rd', loo: r(age.loo), walk_forward: r(age.walkForward), verdict: 'dropped' },
+    { term: '7-day growth', added: '2nd', loo: r(growth.loo), walk_forward: r(growth.walkForward), verdict: 'kept' },
+    { term: 'Category family · ridge ' + cats.length, added: '3rd', loo: r(category.loo), walk_forward: r(category.walkForward), verdict: 'kept' },
+    { term: 'No-token age · ln(years)', added: '4th', loo: r(age.loo), walk_forward: r(age.walkForward), verdict: 'dropped' },
   ];
 }
 
 /** The Brier score of a logistic fit held out, for a feature set: leave one out and forward. */
-function holdoutOdds(peers: Peer[], features: (p: Peer) => number[]): { loo: number; walkForward: number } {
+function holdoutOdds(peers: Peer[], features: (p: Peer) => number[], lambda = 0): { loo: number; walkForward: number } {
   const n = peers.length;
   const rows = peers.map(features);
   const y = peers.map((p) => p.hasToken);
@@ -631,14 +715,14 @@ function holdoutOdds(peers: Peer[], features: (p: Peer) => number[]): { loo: num
   for (let i = 0; i < n; i++) {
     const keep: number[] = [];
     for (let j = 0; j < n; j++) if (j !== i) keep.push(j);
-    const fit = fitLogistic(keep.map((j) => peers[j]!), features);
+    const fit = fitLogistic(keep.map((j) => peers[j]!), features, lambda);
     const p = clamp(sigmoid(rows[i]!.reduce((s, v, k) => s + v * fit.coef[k]!, 0)), 0.01, 0.99);
     loo += (p - y[i]!) ** 2;
   }
   let wf = 0;
   let wfN = 0;
   for (const fold of walkForwardFolds(n)) {
-    const fit = fitLogistic(fold.train.map((j) => peers[j]!), features);
+    const fit = fitLogistic(fold.train.map((j) => peers[j]!), features, lambda);
     for (const j of fold.test) {
       const p = clamp(sigmoid(rows[j]!.reduce((s, v, k) => s + v * fit.coef[k]!, 0)), 0.01, 0.99);
       wf += (p - y[j]!) ** 2;
@@ -648,26 +732,31 @@ function holdoutOdds(peers: Peer[], features: (p: Peer) => number[]): { loo: num
   return { loo: loo / n, walkForward: wf / Math.max(1, wfN) };
 }
 
-/** Age, then age plus the size term that failed the forward test, against the base rate. */
+/** Age, growth and a ridge-shrunk family, with the size term that failed the forward test named. */
 export function oddsTermEvidence(peers: Peer[]): TermEvidence[] {
-  const final = validateOdds(peers);
+  const cats = oddsCategories(peers);
+  const final = validateOdds(peers, cats);
+  const age = holdoutOdds(peers, (p) => [1, Math.log(Math.max(p.ageYears, MIN_AGE_YEARS))]);
+  const growth = holdoutOdds(peers, (p) => [1, Math.log(Math.max(p.ageYears, MIN_AGE_YEARS)), p.growth]);
   const size = holdoutOdds(peers, (p) => [1, Math.log(Math.max(p.ageYears, MIN_AGE_YEARS)), Math.log(p.tvl / 1e8)]);
   const r = (v: number): number => Math.round(v * 10000) / 10000;
   return [
     { term: 'Base rate', added: 'baseline', loo: r(final.brierBase), walk_forward: r(final.brierBase), verdict: 'baseline' },
-    { term: 'No-token age · ln(years)', added: '1st', loo: r(final.brierLoo), walk_forward: r(final.brierWalkForward), verdict: 'kept' },
-    { term: 'Size · ln(TVL / $100M)', added: '2nd', loo: r(size.loo), walk_forward: r(size.walkForward), verdict: 'dropped' },
+    { term: 'No-token age · ln(years)', added: '1st', loo: r(age.loo), walk_forward: r(age.walkForward), verdict: 'kept' },
+    { term: '7-day growth', added: '2nd', loo: r(growth.loo), walk_forward: r(growth.walkForward), verdict: 'kept' },
+    { term: 'Size · ln(TVL / $100M)', added: '3rd', loo: r(size.loo), walk_forward: r(size.walkForward), verdict: 'dropped' },
+    { term: 'Category family · ridge ' + cats.length, added: '4th', loo: r(final.brierLoo), walk_forward: r(final.brierWalkForward), verdict: 'kept' },
   ];
 }
 
 /** Whether a central band built around a held-out prediction held the comp's actual multiple. */
-function bandHits(train: Comp[], tests: Comp[], rounds: number, rand: () => number): { hit80: number; hit95: number; n: number } {
+function bandHits(train: Comp[], tests: Comp[], rounds: number, rand: () => number, cats: string[]): { hit80: number; hit95: number; n: number } {
   const preds: number[][] = tests.map(() => []);
   for (let r = 0; r < rounds; r++) {
     const sample: Comp[] = [];
     for (let i = 0; i < train.length; i++) sample.push(train[Math.floor(rand() * train.length)]!);
-    const fit = fitValue(sample);
-    for (let j = 0; j < tests.length; j++) preds[j]!.push(launchMultiple(fit, tests[j]!.tvl, tests[j]!.growth));
+    const fit = fitValue(sample, cats);
+    for (let j = 0; j < tests.length; j++) preds[j]!.push(launchMultiple(fit, tests[j]!.tvl, tests[j]!.growth, tests[j]!.category));
   }
   let hit80 = 0;
   let hit95 = 0;
@@ -687,13 +776,14 @@ function bandHits(train: Comp[], tests: Comp[], rounds: number, rand: () => numb
  */
 export function bandCoverage(comps: Comp[], rounds = 60): BandCoverage {
   const rand = prng(0x1bad);
+  const cats = valueCategories(comps);
   const n = comps.length;
   let loo80 = 0;
   let loo95 = 0;
   for (let i = 0; i < n; i++) {
     const train: Comp[] = [];
     for (let j = 0; j < n; j++) if (j !== i) train.push(comps[j]!);
-    const hit = bandHits(train, [comps[i]!], rounds, rand);
+    const hit = bandHits(train, [comps[i]!], rounds, rand, cats);
     loo80 += hit.hit80;
     loo95 += hit.hit95;
   }
@@ -703,7 +793,7 @@ export function bandCoverage(comps: Comp[], rounds = 60): BandCoverage {
   for (const fold of walkForwardFolds(n)) {
     const train = fold.train.map((j) => comps[j]!);
     const tests = fold.test.map((j) => comps[j]!);
-    const hit = bandHits(train, tests, rounds, rand);
+    const hit = bandHits(train, tests, rounds, rand, cats);
     wf80 += hit.hit80;
     wf95 += hit.hit95;
     wfN += hit.n;
@@ -723,17 +813,18 @@ export function bandCoverage(comps: Comp[], rounds = 60): BandCoverage {
 export function bootstrapBands(
   comps: Comp[],
   odds: Fit,
-  boards: { slug: string; tvl: number; growth: number; age: number }[],
+  boards: { slug: string; tvl: number; growth: number; age: number; category: string | null }[],
   rounds: number,
 ): Map<string, [number, number, number, number]> {
   const rand = prng(0x5eed);
+  const cats = valueCategories(comps);
   const values = new Map<string, number[]>(boards.map((b) => [b.slug, []]));
   for (let r = 0; r < rounds; r++) {
     const sample: Comp[] = [];
     for (let i = 0; i < comps.length; i++) sample.push(comps[Math.floor(rand() * comps.length)]!);
-    const fit = fitValue(sample);
+    const fit = fitValue(sample, cats);
     for (const b of boards) {
-      values.get(b.slug)!.push(launchMultiple(fit, b.tvl, b.growth) * b.tvl * tokenOdds(odds, b.age));
+      values.get(b.slug)!.push(launchMultiple(fit, b.tvl, b.growth, b.category) * b.tvl * tokenOdds(odds, b.age, b.category, b.growth));
     }
   }
   const out = new Map<string, [number, number, number, number]>();
@@ -917,16 +1008,17 @@ function quantile(sorted: number[], q: number): number {
 }
 
 /** Bootstrap ranks: refit the value model on resampled comps and re-rank the board, 200 times. */
-export function bootstrapRanks(s: Snapshot, comps: Comp[], odds: Fit, boards: { slug: string; tvl: number; growth: number; age: number }[], rounds: number): Map<string, [number, number]> {
+export function bootstrapRanks(s: Snapshot, comps: Comp[], odds: Fit, boards: { slug: string; tvl: number; growth: number; age: number; category: string | null }[], rounds: number): Map<string, [number, number]> {
   const rand = prng(0x5eed);
+  const cats = valueCategories(comps);
   const ranks = new Map<string, number[]>(boards.map((b) => [b.slug, []]));
   for (let r = 0; r < rounds; r++) {
     const sample: Comp[] = [];
     for (let i = 0; i < comps.length; i++) sample.push(comps[Math.floor(rand() * comps.length)]!);
-    const fit = fitValue(sample);
+    const fit = fitValue(sample, cats);
     const scored = boards.map((b) => {
-      const m = launchMultiple(fit, b.tvl, b.growth);
-      return { slug: b.slug, iv: m * b.tvl * tokenOdds(odds, b.age) };
+      const m = launchMultiple(fit, b.tvl, b.growth, b.category);
+      return { slug: b.slug, iv: m * b.tvl * tokenOdds(odds, b.age, b.category, b.growth) };
     });
     scored.sort((a, b) => b.iv - a.iv || (a.slug < b.slug ? -1 : 1));
     for (let i = 0; i < scored.length; i++) ranks.get(scored[i]!.slug)!.push(i + 1);
@@ -988,16 +1080,16 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
     const days = ageDays(s.as_of, p.listed_at);
     const ageYr = days === null ? UNKNOWN_AGE_YEARS : Math.max(MIN_AGE_YEARS, days / YEAR_DAYS);
     const growth = modelGrowth(p.change_7d);
-    const multiple = launchMultiple(valueFit, p.tvl_usd, growth);
+    const multiple = launchMultiple(valueFit, p.tvl_usd, growth, p.category);
     const launch = multiple * p.tvl_usd;
-    const odds = tokenOdds(oddsFit, ageYr);
+    const odds = tokenOdds(oddsFit, ageYr, p.category, growth);
     const implied = launch * odds;
     return { p, days, ageYr, growth, multiple, launch, odds, implied };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : 1));
 
   // The bootstrap re-ranks the same board under refits of the value model: a rank is a range, not a point.
-  const boardInputs = scored.map((x) => ({ slug: x.p.slug, tvl: x.p.tvl_usd, growth: x.growth, age: x.ageYr }));
+  const boardInputs = scored.map((x) => ({ slug: x.p.slug, tvl: x.p.tvl_usd, growth: x.growth, age: x.ageYr, category: x.p.category }));
   const bootstrap = bootstrapRanks(s, comps, oddsFit, boardInputs, rounds);
   const bands = bootstrapBands(comps, oddsFit, boardInputs, rounds);
 
@@ -1045,6 +1137,8 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
     value: {
       name: 'launch multiple',
       coef: valueFit.coef.map((c) => round(c, 6)),
+      categories: valueFit.categories,
+      ridge: VALUE_RIDGE,
       n: valueFit.n,
       r2: round(valueFit.r2, 4),
       loo: round(valueValidation.loo, 3),
@@ -1065,6 +1159,8 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
       brier_loo: round(oddsValidation.brierLoo, 4),
       brier_walk_forward: round(oddsValidation.brierWalkForward, 4),
       brier_base: round(oddsValidation.brierBase, 4),
+      categories: oddsFit.categories ?? [],
+      ridge: ODDS_RIDGE,
       terms: oddsTermEvidence(peers),
     },
   };

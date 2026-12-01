@@ -113,7 +113,7 @@
       {
         k: 'Terms that survived both tests', v: kept + ' of ' + tested, cls: 'purple',
         c: 'kept · LOO and walk-forward',
-        d: 'Value: size and growth. Odds: age.',
+        d: 'Value: size, growth, family. Odds: age, growth, family.',
       },
       {
         k: 'Worth farming, this scenario', v: count.FARM, cls: 'yellow',
@@ -194,8 +194,8 @@
     const spread = median(rows.map((r) => (r.p90 - r.p10) / 2 / r.iv));
     const rankW = Math.round(median(rows.map((r) => (r.high - r.low) / 2)));
     $('ev-note').innerHTML =
-      '<b>Reading it:</b> size and 7-day growth lower the held-out miss, no-token age makes it worse once they are in, so the value model leaves age out; ' +
-      'age is the only term that lowers the odds Brier both ways. Odds are the peers\' record (' + o.n + ' dated peers, base ' + pct(o.base_rate, 1) + '), not a forecast. ' +
+      '<b>Reading it:</b> size, 7-day growth and the category family lower the held-out miss; no-token age makes it worse once they are in, so the value model leaves age out. ' +
+      'For the odds, age, growth and the family lower the Brier both ways; size helps leave-one-out but not walk-forward, so it is not kept. Odds are the peers\' record (' + o.n + ' dated peers, base ' + pct(o.base_rate, 1) + '), not a forecast. ' +
       '<span class="refit">Fitted, ± bootstrap spread (200 refits): median P10–P90 is ±' + pct(spread, 0) + ' of implied, rank bands ±' + rankW +
       ' places; printed 80% bands held ' + pct(cov.loo80, 1) + ' of held-out comps, so they are labelled too tight.</span>';
   }
@@ -468,6 +468,9 @@
     const base = Math.exp(v.coef[0]);
     const sizeM = Math.exp(v.coef[1] * Math.log(r.tvl / 1e8));
     const growthM = Math.exp(v.coef[2] * ((r.chg == null ? 0 : Math.max(-75, Math.min(200, r.chg)))));
+    const catList = v.categories || [];
+    const catAt = catList.indexOf(r.cat);
+    const catM = Math.exp(catAt >= 0 ? v.coef[3 + catAt] : 0);
     const mcapModel = (p) => p.tvl * modelMultiple(p.tvl, p.growth);
     const tickets = [1000, 3000, 10000, 30000];
 
@@ -500,7 +503,7 @@
             '<div class="ivgrid">' +
               '<div class="ivcell"><div class="k">Implied value</div><div class="v big">' + money(r.iv) + '</div><div class="s">launch value × odds</div></div>' +
               '<div class="ivcell"><div class="k">Value if it launches</div><div class="v">' + money(r.launch) + '</div><div class="s">multiple ×' + r.multiple.toFixed(3) + '</div></div>' +
-              '<div class="ivcell"><div class="k">Token odds, 2 years</div><div class="v">' + pct(r.odds, 1) + '</div><div class="s">age-only curve, ' + R.model.odds.n + ' peers</div></div>' +
+              '<div class="ivcell"><div class="k">Token odds, 2 years</div><div class="v">' + pct(r.odds, 1) + '</div><div class="s">age, growth and family · ' + R.model.odds.n + ' peers</div></div>' +
               '<div class="ivcell"><div class="k">P25–P75</div><div class="v" style="font-size:13px">' + range(r.p25, r.p75) + '</div><div class="s">200 bootstrap refits</div></div>' +
               '<div class="ivcell"><div class="k">P10–P90</div><div class="v" style="font-size:13px">' + range(r.p10, r.p90) + '</div><div class="s">measured coverage below</div></div>' +
               '<div class="ivcell"><div class="k">Rank range</div><div class="v" style="font-size:13px">' + r.low + '–' + r.high + '</div><div class="s">of ' + rows.length + ' ranked</div></div>' +
@@ -512,7 +515,7 @@
             '<div class="factrow"><span class="l">Base multiple</span><span class="m">×' + base.toFixed(3) + '</span><span class="x">exp(b₀)</span></div>' +
             '<div class="factrow"><span class="l">Size curve</span><span class="m">×' + sizeM.toFixed(3) + '</span><span class="x">ln(TVL/$100M)</span></div>' +
             '<div class="factrow"><span class="l">7-day growth</span><span class="m">×' + growthM.toFixed(3) + '</span><span class="x">' + growthLabel(r.chg) + '</span></div>' +
-            '<div class="factrow"><span class="l">Category adjustment</span><span class="m">×1.000</span><span class="x">not a fitted term</span></div>' +
+            '<div class="factrow"><span class="l">Category family</span><span class="m">×' + catM.toFixed(3) + '</span><span class="x">' + (catAt >= 0 ? esc(catList[catAt]) : 'no dummy') + '</span></div>' +
             '<div class="factrow"><span class="l">Value if it launches</span><span class="m">' + money(r.launch) + '</span><span class="x">TVL × ' + r.multiple.toFixed(3) + '</span></div>' +
             '<div class="factrow"><span class="l">Token odds, 2 years</span><span class="m">' + pct(r.odds, 1) + '</span><span class="x">age ' + ageLabel(r.age) + '</span></div>' +
             '<div class="factrow result"><span class="l">Implied value</span><span class="m">' + money(r.iv) + '</span><span class="x">value × odds</span></div>' +
