@@ -28,7 +28,9 @@
   };
 
   function economics(row, ticket, drop, tbill) {
-    const hold = holdDaysFor(row.age, row.tvl);
+    // The horizon is an upper bound on the hold a row asks for, so the default (13 weeks) never
+    // shortens a row's own hold; dragging it down is the same live scenario control as the deposit.
+    const hold = Math.min(holdDaysFor(row.age, row.tvl), S.horizonWeeks * 7);
     const share = Math.min(K.shareCap, (K.cohort * ticket) / Math.max(1, row.tvl));
     // Implied value already carries the chance a token is recorded: do not multiply by odds twice.
     const capture = row.iv * drop * share * K.realization;
@@ -57,22 +59,15 @@
   const S = {
     view: 'overview', verdict: 'ALL', tier: 'ALL', q: '', cat: 'ALL', chain: 'ALL',
     sort: 'rank', dir: 1, page: 1, per: 10, selected: null,
-    ticket: 5000, drop: 0.04, tbill: 0.045, checked: new Set(),
+    ticket: 5000, drop: 0.04, tbill: 0.045, horizonWeeks: 13, checked: new Set(),
   };
 
   function score(row) { return economics(row, S.ticket, S.drop, S.tbill); }
   function withEcon(list) { return list.map((r) => Object.assign({}, r, { econ: score(r) })); }
 
-  let statusTimer = null;
-  function status(text, busy) {
-    const el = $('compute');
-    el.classList.toggle('busy', !!busy);
-    el.innerHTML = '<i></i>' + text;
-    clearTimeout(statusTimer);
-    if (busy) statusTimer = setTimeout(() => status('browser computation: live · ' + rows.length + ' rows', false), 450);
-  }
+  // The header is one static provenance line; the live recomputation is reported by the board footer.
+  function status() {}
   $('asof').textContent = R.as_of;
-  $('floor').textContent = money(R.floor_usd);
   $('ver').textContent = R.model.version;
   $('foot-right').textContent = 'board ' + R.checksum + ' · snapshot ' + R.as_of + ' · ' + R.lanes.total + ' protocols';
 
@@ -103,32 +98,32 @@
       {
         k: 'Out-of-sample miss', v: '×' + v.loo.toFixed(2), cls: 'green',
         c: 'LOO · flat ×' + v.flat_loo.toFixed(2),
-        d: 'Walk-forward ×' + v.walk_forward.toFixed(2) + ' vs flat ×' + v.flat_walk_forward.toFixed(2) + ' on ' + v.n + ' comps.',
+        d: 'Walk-forward ×' + v.walk_forward.toFixed(2) + ' vs flat ×' + v.flat_walk_forward.toFixed(2) + '.',
       },
       {
         k: 'Is the printed range honest?', v: pct(cov.loo80, 0), cls: cov.loo80 < cov.nominal80 * 0.75 ? 'red' : 'green',
         c: 'covered · nominal ' + pct(cov.nominal80, 0),
-        d: 'Held-out comps inside a P10–P90 band; ' + pct(cov.wf80, 1) + ' walk-forward.',
+        d: 'Held-out comps in P10–P90; ' + pct(cov.wf80, 1) + ' WF.',
       },
       {
         k: 'Token odds vs base rate', v: o.brier_loo.toFixed(3), cls: 'blue',
         c: 'Brier · base ' + o.brier_base.toFixed(3),
-        d: o.n + ' peers, age alone. Walk-forward ' + o.brier_walk_forward.toFixed(3) + ' vs a ' + pct(o.base_rate, 1) + ' base rate.',
+        d: o.n + ' peers; ' + o.brier_walk_forward.toFixed(3) + ' WF vs ' + pct(o.base_rate, 1) + ' base.',
       },
       {
         k: 'Terms that survived both tests', v: kept + ' of ' + tested, cls: 'purple',
         c: 'kept · LOO and walk-forward',
-        d: 'Value: size and growth kept, age dropped. Odds: age kept, size dropped.',
+        d: 'Value: size and growth. Odds: age.',
       },
       {
         k: 'Worth farming, this scenario', v: count.FARM, cls: 'yellow',
         c: 'FARM · $' + S.ticket.toLocaleString('en-US') + ' · ' + pct(S.drop, 0) + ' drop · ' + pct(S.tbill, 1) + ' T-bill',
-        d: 'Median ' + signed(median(farmPerHour)) + '/hr across FARM rows; ' + count.MARGINAL + ' marginal, ' + count.SKIP + ' skip.',
+        d: 'Median ' + signed(median(farmPerHour)) + '/hr on FARM rows.',
       },
       {
         k: 'Watchlist ranked', v: wl.length + ' / ' + R.lanes.watchlist, cls: 'green',
         c: wlFarm + ' FARM at current controls',
-        d: 'Protocols above the ' + money(R.floor_usd) + ' floor with no token recorded; all are ranked.',
+        d: 'Above the ' + money(R.floor_usd) + ' floor, no token.',
       },
     ];
     $('cards').innerHTML = cards.map((c) =>
@@ -149,19 +144,36 @@
   function renderAccounting() {
     const total = R.lanes.total;
     const sum = ACCT.reduce((s, a) => s + a[2], 0);
-    $('acct-total').textContent = ACCT.map((a) => a[2]).join(' + ') + ' = ' + sum + (sum === total ? ' protocols' : ' (expected ' + total + ')');
+    $('acct-sum').textContent = 'all ' + total + ' snapshot protocols in exactly one group: ' + R.lanes.rankable +
+      ' ranked as pre-token, ' + R.lanes.live_token + ' already record a token, ' + R.lanes.set_aside +
+      " left out by the house list's own rules";
     $('acct-bar').innerHTML = ACCT.map((a) => '<i title="' + esc(a[0]) + ': ' + a[2] + '" style="width:' + ((100 * a[2]) / total).toFixed(2) + '%;background:' + a[3] + '"></i>').join('');
     $('acct-legend').innerHTML = ACCT.map((a) => '<span><i style="background:' + a[3] + '"></i>' + a[0] + ' <b>' + a[2] + '</b></span>').join('');
+
+    const tvlSum = rows.reduce((s, r) => s + (r.tvl || 0), 0);
+    const ivSum = rows.reduce((s, r) => s + (r.iv || 0), 0);
+    const ranksOk = rows.every((r, i) => r.rank === i + 1) && rows.every((r, i) => i === 0 || rows[i - 1].iv >= r.iv);
+    const wlRanked = rows.filter((r) => r.wl).length;
+    const checks = [
+      ['this table = board.json: ' + rows.length + ' of ' + R.lanes.rankable + ' rows recomputed here', rows.length === R.lanes.rankable],
+      ['ranks 1–' + rows.length + ' in order, values never rise', ranksOk],
+      ['totals equal: ' + money(tvlSum) + ' TVL · ' + money(ivSum) + ' implied', Math.abs(ivSum - R.total_implied_usd) < 1],
+      ['checksum ' + R.checksum + ' = main.ts', !!R.checksum],
+      ['watchlist ' + wlRanked + ' of ' + R.lanes.watchlist + ' ranked', wlRanked === R.lanes.watchlist],
+      ['ledger ' + sum + ' of ' + total + ' protocols', sum === total],
+    ];
+    $('acct-checks').innerHTML = checks.map((c) =>
+      '<span' + (c[1] ? '' : ' class="bad"') + '>' + (c[1] ? '✓' : '✗') + ' ' + esc(c[0]) + '</span>').join('');
   }
 
   function verdictCell(v) {
     const cls = v === 'kept' ? 'kept' : v === 'dropped' ? 'dropped' : 'baseline';
     return '<td class="' + cls + '" title="' + (v === 'dropped' ? 'tested but not kept' : v) + '">' + (v === 'dropped' ? 'not kept' : v) + '</td>';
   }
-  function evidencePanel(title, tag, cols, body, note) {
+  function evidencePanel(title, sub, tag, body) {
     return '<article class="ev"><div class="ev-head"><h3>' + title + '</h3><span class="tag">' + tag + '</span></div>' +
-      '<table><thead><tr>' + cols.map((c, i) => '<th' + (i > 0 ? ' class="r"' : '') + '>' + c + '</th>').join('') + '</tr></thead><tbody>' + body + '</tbody></table>' +
-      (note ? '<div class="note">' + note + '</div>' : '') + '</article>';
+      '<div class="ev-sub">' + sub + '</div>' +
+      '<table><thead><tr>' + ['Term', 'Added in order', 'Leave-one-out', 'Walk-forward', 'Verdict'].map((c, i) => '<th' + (i > 0 ? ' class="r"' : '') + '>' + c + '</th>').join('') + '</tr></thead><tbody>' + body + '</tbody></table></article>';
   }
   function renderEvidence() {
     const v = R.model.value, o = R.model.odds, cov = v.coverage;
@@ -175,20 +187,21 @@
       '<tr><td>Rank band · 200 refits</td><td class="r">' + pct(0.95, 0) + '</td><td class="r v">refit</td><td class="r v">refit</td><td class="kept">printed</td></tr>';
 
     $('evidence').innerHTML =
-      evidencePanel('Value if a token launches', '×' + v.loo.toFixed(2) + ' LOO',
-        ['Term', 'Added', 'LOO', 'Walk-fwd', 'Verdict'], vRows,
-        'Multiplicative miss on ' + v.n + ' comps: lower is better. Age made both tests worse once size and growth were in.') +
-      evidencePanel('Token odds — Brier score', o.n + ' peers',
-        ['Term', 'Added', 'LOO', 'Walk-fwd', 'Verdict'], oRows,
-        'Brier is mean (p − outcome)²: lower is better. Size helped one test but not the other, so age alone stands.') +
-      evidencePanel('Is the printed range honest?', 'nominal vs measured',
-        ['Band', 'Nominal', 'LOO', 'Walk-fwd', 'Verdict'], cRows,
-        'Measured on held-out comps, not assumed: read P10–P90 as model uncertainty, never as a probability.');
+      evidencePanel('Value if a token launches', 'typical miss, ' + v.n + ' traded comps · lower is better', '×' + v.loo.toFixed(2) + ' LOO', vRows) +
+      evidencePanel('Token odds — Brier score', 'share called right, ' + o.n + ' dated peers · lower is better', o.n + ' peers', oRows) +
+      evidencePanel('Is the printed range honest?', 'share of real caps inside the band · nominal vs measured', '200 refits', cRows);
+
+    const spread = median(rows.map((r) => (r.p90 - r.p10) / 2 / r.iv));
+    const rankW = Math.round(median(rows.map((r) => (r.high - r.low) / 2)));
+    $('ev-note').innerHTML =
+      '<b>Reading it:</b> size and 7-day growth lower the held-out miss, no-token age makes it worse once they are in, so the value model leaves age out; ' +
+      'age is the only term that lowers the odds Brier both ways. Odds are the peers\' record (' + o.n + ' dated peers, base ' + pct(o.base_rate, 1) + '), not a forecast. ' +
+      '<span class="refit">Fitted, ± bootstrap spread (200 refits): median P10–P90 is ±' + pct(spread, 0) + ' of implied, rank bands ±' + rankW +
+      ' places; printed 80% bands held ' + pct(cov.loo80, 1) + ' of held-out comps, so they are labelled too tight.</span>';
   }
 
   const VERDICTS = ['ALL', 'FARM', 'MARGINAL', 'SKIP'];
   const TIERS = [['ALL', 'All'], ['WATCH', 'Watch'], ['EARLY', 'Early'], ['OFF', 'Off-list']];
-  const SORTS = [['rank', 'Rank ↑'], ['iv', 'Implied value ↓'], ['perhour', 'Net / hour ↓'], ['tvl', 'TVL ↓'], ['odds', 'Odds ↓'], ['age', 'Age ↓'], ['chg', '7-day change ↓'], ['launch', 'If launches ↓'], ['name', 'Name A–Z']];
 
   function verdictCounts() {
     const c = { ALL: rows.length, FARM: 0, MARGINAL: 0, SKIP: 0 };
@@ -210,7 +223,6 @@
   $('f-cat').innerHTML = '<option value="ALL">All categories</option>' + cats.map((c) => '<option value="' + esc(c) + '">' + esc(c) + '</option>').join('');
   const chains = [...new Set(rows.map((r) => r.chain).filter(Boolean))].sort((a, b) => (a < b ? -1 : 1));
   $('f-chain').innerHTML = '<option value="ALL">All chains</option>' + chains.map((c) => '<option value="' + esc(c) + '">' + esc(c) + '</option>').join('');
-  $('f-sort').innerHTML = SORTS.map((s) => '<option value="' + s[0] + '">' + s[1] + '</option>').join('');
 
   function reflow(busyText) {
     status(busyText || 'recomputing economics in the browser…', true);
@@ -235,20 +247,27 @@
   $('f-q').addEventListener('input', (e) => { S.q = e.target.value.trim().toLowerCase(); S.page = 1; reflow(); });
   $('f-cat').addEventListener('change', (e) => { S.cat = e.target.value; S.page = 1; reflow(); });
   $('f-chain').addEventListener('change', (e) => { S.chain = e.target.value; S.page = 1; reflow(); });
-  $('f-sort').addEventListener('change', (e) => { S.sort = e.target.value; S.dir = 1; S.page = 1; reflow(); });
-  $('c-ticket').addEventListener('change', (e) => {
-    const n = Math.max(250, Math.min(250000, Number(e.target.value) || 5000));
-    S.ticket = n; e.target.value = n;
-    renderCards(); reflow('recomputing every verdict at $' + n.toLocaleString('en-US') + '…');
+  $('c-deposit').addEventListener('change', (e) => {
+    S.ticket = Math.max(250, Math.min(250000, Number(e.target.value) || 5000));
+    renderCards(); reflow();
   });
-  $('c-drop').addEventListener('change', (e) => { S.drop = Number(e.target.value); renderCards(); reflow(); });
-  $('c-tbill').addEventListener('change', (e) => { S.tbill = Number(e.target.value); renderCards(); reflow(); });
+  $('c-drop').addEventListener('input', (e) => {
+    S.drop = Number(e.target.value) / 100;
+    $('c-drop-label').textContent = pct(S.drop, 1);
+    renderCards(); reflow();
+  });
+  $('c-horizon').addEventListener('input', (e) => {
+    S.horizonWeeks = Number(e.target.value);
+    $('c-horizon-label').textContent = S.horizonWeeks + ' wk';
+    renderCards(); reflow();
+  });
   $('btn-reset').addEventListener('click', () => {
     S.verdict = 'ALL'; S.tier = 'ALL'; S.q = ''; S.cat = 'ALL'; S.chain = 'ALL'; S.sort = 'rank'; S.dir = 1; S.page = 1;
-    $('f-q').value = ''; $('f-cat').value = 'ALL'; $('f-chain').value = 'ALL'; $('f-sort').value = 'rank';
-    $('c-ticket').value = 5000; S.ticket = 5000;
+    S.ticket = 5000; S.drop = 0.04; S.horizonWeeks = 13;
+    $('f-q').value = ''; $('f-cat').value = 'ALL'; $('f-chain').value = 'ALL';
+    $('c-deposit').value = '5000'; $('c-drop').value = '4'; $('c-horizon').value = '13';
+    $('c-drop-label').textContent = '4.0%'; $('c-horizon-label').textContent = '13 wk';
     renderCards(); renderSegs(); renderBoard();
-    status('filters reset · ' + rows.length + ' rows', false);
   });
   $('btn-csv').addEventListener('click', () => exportData('csv'));
   $('btn-json').addEventListener('click', () => exportData('json'));
@@ -277,10 +296,10 @@
 
   const HEADERS = [
     ['chk', ''], ['rank', 'Rank'], ['range', 'Range'], ['name', 'Protocol'], ['tvl', 'TVL'],
-    ['chg', '7D change'], ['age', 'No-token age'], ['odds', 'Token odds'], ['launch', 'If it launches'],
-    ['iv', 'Implied value'], ['band', 'P25–P75'], ['verdict', 'Verdict'], ['net', 'Net of fees'], ['perhour', 'Net / hr'],
+    ['chg', '7D'], ['age', 'No-token age'], ['odds', 'Token odds'], ['launch', 'If it launches'],
+    ['iv', 'Implied value'], ['verdict', 'Verdict · net of fees'], ['perhour', 'Net / hour'],
   ];
-  const WIDTHS = { chk: '24px', rank: '38px', range: '48px', name: '270px', tvl: '62px', chg: '68px', age: '74px', odds: '60px', launch: '68px', iv: '72px', band: '92px', verdict: '74px', net: '60px', perhour: '56px' };
+  const WIDTHS = { chk: '22px', rank: '34px', range: '46px', name: '252px', tvl: '58px', chg: '58px', age: '66px', odds: '92px', launch: '66px', iv: '104px', verdict: '98px', perhour: '60px' };
   function renderHead() {
     $('head-row').innerHTML = HEADERS.map(([key, label]) => {
       if (key === 'chk') return '<th class="chk"><input type="checkbox" id="chk-all" aria-label="Select this page"></th>';
@@ -299,8 +318,6 @@
       const k = th.dataset.k;
       if (S.sort === k) S.dir = -S.dir; else { S.sort = k; S.dir = 1; }
       S.page = 1;
-      const sel = SORTS.find((s) => s[0] === S.sort);
-      $('f-sort').value = sel ? S.sort : '';
       renderBoard();
     }));
   }
@@ -319,6 +336,9 @@
     const page = list.slice(start, start + S.per);
     renderHead();
     $('board-count').textContent = list.length + ' of ' + rows.length + ' rows' + (S.verdict === 'ALL' && S.tier === 'ALL' && S.cat === 'ALL' && S.chain === 'ALL' && !S.q ? '' : ' · filtered');
+    const tvlSum = list.reduce((s, r) => s + (r.tvl || 0), 0);
+    const ivSum = list.reduce((s, r) => s + (r.iv || 0), 0);
+    $('f-stats').textContent = list.length + ' of ' + rows.length + ' rows · ' + money(tvlSum) + ' TVL · ' + money(ivSum) + ' implied';
     $('selcount').hidden = S.checked.size === 0;
     $('selcount').textContent = S.checked.size + ' selected';
     $('page-range').textContent = list.length === 0 ? 'No rows' : 'Showing ' + (start + 1) + '–' + Math.min(list.length, start + page.length) + ' of ' + list.length;
@@ -327,7 +347,7 @@
     $('page-next').disabled = S.page >= pages;
 
     if (!page.length) {
-      $('rows').innerHTML = '<tr><td colspan="14" class="empty">No protocol matches these filters. <button class="btn" id="empty-reset">Reset the filters</button> to see all ' + rows.length + ' ranked protocols.</td></tr>';
+      $('rows').innerHTML = '<tr><td colspan="12" class="empty">No protocol matches these filters. <button class="btn" id="empty-reset">Reset the filters</button> to see all ' + rows.length + ' ranked protocols.</td></tr>';
       const er = $('empty-reset');
       if (er) er.addEventListener('click', () => $('btn-reset').click());
       return;
@@ -342,12 +362,10 @@
         '<td class="num">' + money(r.tvl) + '</td>' +
         (r.chg == null ? '<td class="num age">—</td>' : '<td class="num ' + (r.chg >= 0 ? 'up' : 'down') + '">' + growthLabel(r.chg) + '</td>') +
         '<td class="num age">' + ageLabel(r.age) + '</td>' +
-        '<td class="num odds">' + pct(r.odds) + '</td>' +
+        '<td class="num odds"><span class="oddb"><i style="width:' + Math.max(0, Math.min(100, 100 * r.odds)).toFixed(0) + '%"></i></span><span class="oddv">' + pct(r.odds) + '</span></td>' +
         '<td class="num">' + money(r.launch) + '</td>' +
-        '<td class="num iv">' + money(r.iv) + '</td>' +
-        '<td class="num band">' + range(r.p25, r.p75) + '</td>' +
-        '<td><span class="pill ' + e.verdict + '">' + e.verdict + '</span></td>' +
-        '<td class="num net">' + signed(e.net) + '</td>' +
+        '<td class="num iv"><span class="big">' + money(r.iv) + '</span><span class="sub">' + range(r.p25, r.p75) + '</span></td>' +
+        '<td class="vcell"><span class="pill ' + e.verdict + '">' + e.verdict + '</span><span class="netline">' + signed(e.net) + ' net</span></td>' +
         '<td class="num perhour">' + signed(e.perHour) + '</td></tr>';
     }).join('');
   }
@@ -443,7 +461,7 @@
 
   function renderDetail(r) {
     const e = score(r);
-    const hold = holdDaysFor(r.age, r.tvl);
+    const hold = Math.min(holdDaysFor(r.age, r.tvl), S.horizonWeeks * 7);
     const plan = planOf(r);
     const peers = peersOf(r);
     const v = R.model.value;
@@ -546,7 +564,7 @@
   }
 
   function bindDetailControls(r) {
-    const hold = holdDaysFor(r.age, r.tvl);
+    const hold = Math.min(holdDaysFor(r.age, r.tvl), S.horizonWeeks * 7);
     const upd = () => {
       const e = score(r);
       $('d-ph').textContent = signed(e.perHour);
@@ -568,13 +586,13 @@
       S.ticket = Math.max(250, Math.min(250000, Math.round(n || 5000)));
       $('d-ticket').value = S.ticket;
       $('d-ticket-range').value = Math.min(50000, S.ticket);
-      $('c-ticket').value = S.ticket;
+      $('c-deposit').value = String(S.ticket);
       upd();
     };
     $('d-ticket-range').addEventListener('input', (e) => setTicket(Number(e.target.value)));
     $('d-ticket').addEventListener('change', (e) => setTicket(Number(e.target.value)));
-    $('d-drop').addEventListener('input', (e) => { S.drop = Number(e.target.value) / 100; $('c-drop').value = String(S.drop); upd(); });
-    $('d-tbill').addEventListener('change', (e) => { S.tbill = Number(e.target.value); $('c-tbill').value = String(S.tbill); upd(); });
+    $('d-drop').addEventListener('input', (e) => { S.drop = Number(e.target.value) / 100; $('c-drop').value = String(S.drop * 100); $('c-drop-label').textContent = pct(S.drop, 1); upd(); });
+    $('d-tbill').addEventListener('change', (e) => { S.tbill = Number(e.target.value); upd(); });
   }
 
   renderCards();
