@@ -453,14 +453,7 @@
     const mcapModel = (p) => p.tvl * modelMultiple(p.tvl, p.growth);
     const tickets = [1000, 3000, 10000, 30000];
 
-    const planHtml = plan.map((s, i) => {
-      const m = s.match(/ Cost: ([\s\S]*)\. Time: (.*)\.$/);
-      const body = m ? s.slice(0, m.index) : s;
-      const cost = m ? m[1] : '';
-      const time = m ? m[2] : '';
-      const risk = i === 3 ? '<span class="risk"> Risk: never deposit money you cannot leave for ' + hold + ' days.</span>' : '';
-      return '<li><span class="n">' + (i + 1) + '</span><div><div class="t">' + PLAN_TITLES[i] + '</div><div class="d">' + esc(body) + risk + '</div><div class="c"><b>Cost:</b> ' + esc(cost) + ' · <b>Time:</b> ' + esc(time) + '</div></div></li>';
-    }).join('');
+    const planHtml = planHtmlFor(r, hold);
 
     const simRows = tickets.map((t) => {
       const s = economics(r, t, S.drop, S.tbill);
@@ -506,6 +499,9 @@
             '<div class="factrow"><span class="l">Token odds, 2 years</span><span class="m">' + pct(r.odds, 1) + '</span><span class="x">age ' + ageLabel(r.age) + '</span></div>' +
             '<div class="factrow result"><span class="l">Implied value</span><span class="m">' + money(r.iv) + '</span><span class="x">value × odds</span></div>' +
           '</section>' +
+          '<section class="dpanel"><div class="panel-head"><h2>Nearest priced peers</h2><span class="mono">' + (peers.length ? peers.length + ' shown' : 'none in category') + '</span></div>' +
+            '<table><thead><tr><th>Token</th><th>Category</th><th>TVL</th><th>Market cap</th><th>Cap/TVL</th><th>Cap · model</th></tr></thead><tbody>' + peerRows + '</tbody></table>' +
+          '</section>' +
         '</div>' +
         '<div class="dcol">' +
           '<section class="dpanel"><div class="panel-head"><h2>Farm verdict</h2><span class="mono">hold ' + hold + ' days</span></div>' +
@@ -521,19 +517,27 @@
             '<table class="mtable"><thead><tr><th>Deposit</th><th>Drop share</th><th>Fees</th><th>Time</th><th>Net of fees</th><th>Net / hr</th></tr></thead><tbody id="d-sim">' + simRows + '</tbody></table>' +
             '<div class="bench" id="d-bench">' + benchText(r, hold) + '</div>' +
           '</section>' +
-          '<section class="dpanel"><div class="panel-head"><h2>Nearest priced peers</h2><span class="mono">' + (peers.length ? peers.length + ' shown' : 'none in category') + '</span></div>' +
-            '<table><thead><tr><th>Token</th><th>Category</th><th>TVL</th><th>Market cap</th><th>Cap/TVL</th><th>Cap · model</th></tr></thead><tbody>' + peerRows + '</tbody></table>' +
-          '</section>' +
         '</div>' +
         '<div class="dcol">' +
           '<section class="dpanel" style="display:flex;flex-direction:column;min-height:0;flex:1"><div class="panel-head"><h2>Farm plan</h2><span class="mono">10 steps · ' + hold + ' day hold</span></div>' +
-            '<ol class="planlist">' + planHtml + '</ol>' +
+            '<ol class="planlist" id="d-plan">' + planHtml + '</ol>' +
           '</section>' +
         '</div>' +
       '</div>';
 
     $('d-back').addEventListener('click', () => { setView('overview'); renderBoard(); });
     bindDetailControls(r);
+  }
+
+  function planHtmlFor(r, hold) {
+    return planOf(r).map((s, i) => {
+      const m = s.match(/ Cost: ([\s\S]*)\. Time: (.*)\.$/);
+      const body = m ? s.slice(0, m.index) : s;
+      const cost = m ? m[1] : '';
+      const time = m ? m[2] : '';
+      const risk = i === 3 ? '<span class="risk"> Risk: never deposit money you cannot leave for ' + hold + ' days.</span>' : '';
+      return '<li><span class="n">' + (i + 1) + '</span><div><div class="t">' + PLAN_TITLES[i] + '</div><div class="d">' + esc(body) + risk + '</div><div class="c"><b>Cost:</b> ' + esc(cost) + ' · <b>Time:</b> ' + esc(time) + '</div></div></li>';
+    }).join('');
   }
 
   function benchText(r, hold) {
@@ -555,6 +559,7 @@
       pill.className = 'pill ' + e.verdict;
       pill.textContent = e.verdict;
       $('d-bench').textContent = benchText(r, hold);
+      $('d-plan').innerHTML = planHtmlFor(r, hold);
       $('d-ticket-label').textContent = '$' + S.ticket.toLocaleString('en-US');
       $('d-drop-label').textContent = pct(S.drop, 1);
       renderCards();
