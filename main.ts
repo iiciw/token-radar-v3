@@ -13,7 +13,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSyn
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boardIssue, buildRadar, parseSnapshot } from './lib/model.ts';
-import type { BoardRow, Radar } from './lib/model.ts';
+import type { BoardRow } from './lib/model.ts';
+import { compactRadar } from './lib/page.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -75,43 +76,7 @@ mkdirSync(out, { recursive: true });
 const boardText = `${JSON.stringify({ as_of: snapshot.as_of, source: snapshot.source, floor_usd: snapshot.floor_usd, checksum: built.radar.checksum, model: built.model, lanes: built.lanes, rows: built.rows.map(boardRow) }, null, 1)}\n`;
 writeFileSync(join(out, 'board.json'), boardText);
 
-/**
- * The page's data as one script. Rows are positional arrays to keep the dossier's source text small:
- * [rank, slug, name, category, first chain, TVL, growth %, age years, launch value, odds, implied
- * value, verdict, rank low, rank high, on watchlist]. The farm plan is rebuilt in the page from the
- * same record, so board.json and the drawer agree without shipping the text twice.
- */
-function compact(r: Radar): string {
-  const rows = r.rows.map((x) => [
-    x.rank,
-    x.slug,
-    x.name,
-    x.category,
-    x.chains[0] ?? '',
-    x.tvl_usd,
-    x.change_7d === null ? null : Math.round(x.change_7d * 100) / 100,
-    x.age_years,
-    x.launch_value_usd,
-    x.odds,
-    x.implied_value_usd,
-    x.verdict,
-    x.rank_low,
-    x.rank_high,
-    x.watchlist ? 1 : 0,
-  ]);
-  const data = {
-    as_of: r.as_of,
-    floor_usd: r.floor_usd,
-    checksum: r.checksum,
-    lanes: r.lanes,
-    model: r.model,
-    total_implied_usd: r.total_implied_usd,
-    live: r.live.map((p) => [p.slug, p.name, p.tvl_usd, p.mcap_usd]),
-    rows,
-  };
-  return `window.RADAR=${JSON.stringify(data)};\n`;
-}
-writeFileSync(join(out, 'data.js'), compact(built.radar));
+writeFileSync(join(out, 'data.js'), compactRadar(built.radar));
 
 /** Copy one directory's regular files into `to`, skipping names that start with a dot. */
 function copyFiles(from: string, to: string): string[] {
