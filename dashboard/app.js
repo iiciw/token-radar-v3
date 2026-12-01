@@ -499,8 +499,8 @@
             '<div class="factrow"><span class="l">Token odds, 2 years</span><span class="m">' + pct(r.odds, 1) + '</span><span class="x">age ' + ageLabel(r.age) + '</span></div>' +
             '<div class="factrow result"><span class="l">Implied value</span><span class="m">' + money(r.iv) + '</span><span class="x">value × odds</span></div>' +
           '</section>' +
-          '<section class="dpanel"><div class="panel-head"><h2>Nearest priced peers</h2><span class="mono">' + (peers.length ? peers.length + ' shown' : 'none in category') + '</span></div>' +
-            '<table><thead><tr><th>Token</th><th>Category</th><th>TVL</th><th>Market cap</th><th>Cap/TVL</th><th>Cap · model</th></tr></thead><tbody>' + peerRows + '</tbody></table>' +
+          '<section class="dpanel peers"><div class="panel-head"><h2>Nearest priced peers</h2><span class="mono">' + (peers.length ? peers.length + ' shown' : 'none in category') + '</span></div>' +
+            '<table><thead><tr><th>Token</th><th>Category</th><th>TVL</th><th>Mkt cap</th><th>Cap/TVL</th><th>Cap · model</th></tr></thead><tbody>' + peerRows + '</tbody></table>' +
           '</section>' +
         '</div>' +
         '<div class="dcol">' +

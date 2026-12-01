@@ -54,11 +54,11 @@ mkdirSync(shots, { recursive: true });
 /** JPEG bytes at the quality whose byte count lands nearest 325 KiB (the 300–350 KB band). */
 async function shoot(name) {
   let best = null;
-  for (const quality of [100, 99, 98, 96, 94, 92, 90, 88, 86, 84, 82, 80, 78, 76, 74, 72, 70, 68, 66, 64, 62, 60, 58, 56, 54, 52, 50, 48, 46, 42, 38]) {
+  for (const quality of [100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 82, 80, 78, 76, 74, 72, 70, 68, 66, 64, 62, 60, 58, 56, 54, 52, 50, 48, 46, 42, 38]) {
     const buf = await page.screenshot({ type: 'jpeg', quality });
     const target = 320 * 1024;
     if (best === null || Math.abs(buf.length - target) < Math.abs(best.buf.length - target)) best = { buf, quality };
-    if (buf.length >= 300 * 1024 && buf.length <= 340 * 1024) { best = { buf, quality }; break; }
+    if (buf.length >= 305 * 1024 && buf.length <= 345 * 1024) { best = { buf, quality }; break; }
   }
   writeFileSync(join(shots, name), best.buf);
   process.stdout.write(`shoot: ${name} ${(best.buf.length / 1024).toFixed(0)} KiB at quality ${best.quality}\n`);
