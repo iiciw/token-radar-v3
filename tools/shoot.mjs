@@ -70,7 +70,7 @@ await shoot('1-board.jpg');
 await page.click(`tr[data-slug="${topFarm}"]`);
 await page.waitForSelector('#drawer .plan li');
 await page.waitForTimeout(150);
-await shoot('2-detail.jpg', 104);
+await shoot('2-detail.jpg', 210);
 
 await page.keyboard.press('Escape');
 await page.click('#seg-verdict button[data-v="FARM"]');

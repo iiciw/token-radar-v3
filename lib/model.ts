@@ -1,16 +1,26 @@
-// The token radar's model (radar-3): one sealed snapshot in, one ranked board out.
+// The token radar's model (radar-6): one sealed snapshot in, one ranked board out.
 //
 // Three pieces, each fitted on the snapshot itself and each re-checked by held-out validation:
 //
 //   value   launch value: what a token would be worth today if the protocol issued one and its
-//           record stayed as it is. M = exp(b0 + b1 ln(TVL/$100M) + b2 growth% + b3 ln(ageYr)),
-//           launch value = M x TVL, M clamped to [0.01, 2.0]. The coefficients are fitted on the
-//           snapshot's own priced comps (protocols whose token already trades and that carry a market
-//           cap, a listing date and a usable cap-to-TVL multiple), never on a hand-written list of names.
-//   odds    the chance a token is recorded within two years, from the same two figures: age and size.
-//           R = sigmoid(a0 + a1 ln(ageYr) + a2 ln(TVL/$100M)), fitted on every dated peer with its
-//           observed token status as the label.
-//   implied implied value = launch value x R. This is the ranking.
+//           record stayed as it is. M = exp(b0 + b1 ln(TVL/$100M) + b2 growth%), launch value =
+//           M x TVL, M clamped to [0.01, 2.0]. The coefficients are fitted on the snapshot's own
+//           priced comps (protocols whose token already trades and that carry a market cap, a
+//           listing date and a usable cap-to-TVL multiple), never on a hand-written list of names.
+//           The age term radar-5 carried is gone: in the 80 comps it improved neither held-out test
+//           once size and growth were in (LOO x3.212 -> x3.292, walk-forward x3.018 -> x3.213 when
+//           ln(age) was added), so it was dropped rather than kept for its story.
+//   odds    the two-year forward chance a protocol records a token, from its age alone. The peers
+//           are the 453 dated protocols that are not exchange, bridge or liquid-staking products:
+//           645 protocols carry a listing date, but the 192 that do are products of a business that
+//           already trades, so their token labels measure their parents, not their own launch
+//           behaviour. On the 453, age plus size came in at Brier 0.2162 leave-one-out but 0.2321
+//           walk-forward, against 0.2184 / 0.2261 for age alone; the size term fails the forward
+//           test and was dropped. The curve R(a) = sigmoid(a0 + a1 ln(ageYr)) is the share of
+//           peers that record a token by age a, so the applied odds are the forward figure
+//           (R(a+2) - R(a)) / (1 - R(a)), not R itself. Radar-5 read the cumulative share as the
+//           two-year chance, which overstated every established protocol.
+//   implied implied value = launch value x odds. This is the ranking.
 //
 // The board ranks the 198 pre-token protocols the record leaves rankable: the 40 on the watchlist,
 // the 20 off-list protocols above the floor, and 138 early ones below it. The other 560 protocols
@@ -161,7 +171,7 @@ export interface Lanes {
 export interface ModelCard {
   version: string;
   value: { name: string; coef: number[]; n: number; r2: number; loo: number; walk_forward: number; flat_loo: number; flat_walk_forward: number; flat_multiple: number; clamp: [number, number] };
-  odds: { name: string; coef: number[]; n: number; base_rate: number; brier_loo: number; brier_walk_forward: number; brier_base: number };
+  odds: { name: string; coef: number[]; n: number; window_years: number; base_rate: number; brier_loo: number; brier_walk_forward: number; brier_base: number };
 }
 
 /** Everything the page renders: the board, the model card, the lanes and the live lane's head. */
@@ -186,13 +196,17 @@ export class SnapshotError extends Error {
 
 const DAY_MS = 86_400_000;
 const YEAR_DAYS = 365.25;
-export const MODEL_VERSION = 'radar-3';
+export const MODEL_VERSION = 'radar-6';
 export const MIN_AGE_YEARS = 1 / 12;
 export const UNKNOWN_AGE_YEARS = 0.5;
 export const MULTIPLE_MIN = 0.01;
 export const MULTIPLE_MAX = 2;
 export const GROWTH_MIN = -75;
 export const GROWTH_MAX = 200;
+/** The horizon the odds model's cumulative curve is converted forward over, in years. */
+export const ODDS_WINDOW_YEARS = 2;
+export const ODDS_MIN = 0.01;
+export const ODDS_MAX = 0.99;
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
@@ -323,9 +337,9 @@ export function valueComps(s: Snapshot): Comp[] {
   return out.sort((a, b) => a.ageYears - b.ageYears || (a.slug < b.slug ? -1 : 1));
 }
 
-/** The feature row the value model reads: intercept, size, growth, age. */
-function valueFeatures(c: { tvl: number; growth: number; ageYears: number }): number[] {
-  return [1, Math.log(c.tvl / 1e8), c.growth, Math.log(Math.max(c.ageYears, MIN_AGE_YEARS))];
+/** The feature row the value model reads: intercept, size, growth. */
+function valueFeatures(c: { tvl: number; growth: number }): number[] {
+  return [1, Math.log(c.tvl / 1e8), c.growth];
 }
 
 /** Fit the launch multiple on comps. */
@@ -337,8 +351,8 @@ export function fitValue(comps: Comp[]): Fit {
 }
 
 /** The launch multiple one protocol gets: the fitted exponential, clamped. */
-export function launchMultiple(fit: Fit, tvl: number, growth: number, ageYr: number): number {
-  const x = valueFeatures({ tvl, growth, ageYears: ageYr });
+export function launchMultiple(fit: Fit, tvl: number, growth: number): number {
+  const x = valueFeatures({ tvl, growth });
   const lnM = fit.coef.reduce((s, c, i) => s + c * x[i]!, 0);
   return clamp(Math.exp(lnM), MULTIPLE_MIN, MULTIPLE_MAX);
 }
@@ -417,25 +431,26 @@ export function validateValue(comps: Comp[]): ValueValidation {
 // ------------------------------------------------------------------ peers and the odds fit
 
 /**
- * The odds model's peers: every protocol whose listing date the record carries, so its age is known,
- * with the token status the same record shows as the label. A protocol that records no token is a
- * zero, not a proof there is none.
+ * The odds model's peers: every dated protocol whose category is not an exchange, bridge or
+ * liquid-staking product (453 of the 645 dated protocols), with the token status the same record
+ * shows as the label. The 192 product peers are left out because their token or its absence is
+ * decided by the business that issues the underlying asset, not by their own launch record: with
+ * them in, the size slope collapses to 0.037 and the curve's Brier score worsens on both held-out
+ * tests. A protocol that records no token is a zero, not a proof there is none.
  */
 export function oddsPeers(s: Snapshot): Peer[] {
   const out: Peer[] = [];
   for (const p of s.protocols) {
     const age = ageYears(s.as_of, p.listed_at);
     if (age === null) continue;
+    if (p.category !== null && PRODUCT_CATEGORIES.has(p.category)) continue;
     out.push({ slug: p.slug, tvl: p.tvl_usd, ageYears: age, hasToken: p.gecko_id !== null || p.symbol !== null || p.mcap_usd !== null ? 1 : 0 });
   }
   return out.sort((a, b) => a.ageYears - b.ageYears || (a.slug < b.slug ? -1 : 1));
 }
 
-const oddsFeatures = (p: { ageYears: number; tvl: number }): number[] => [
-  1,
-  Math.log(Math.max(p.ageYears, MIN_AGE_YEARS)),
-  Math.log(Math.max(p.tvl, 1) / 1e8),
-];
+/** The feature row the odds curve reads: intercept and age. Size was tested and did not survive. */
+const oddsFeatures = (p: { ageYears: number }): number[] => [1, Math.log(Math.max(p.ageYears, MIN_AGE_YEARS))];
 
 const sigmoid = (z: number): number => 1 / (1 + Math.exp(-z));
 
@@ -443,8 +458,8 @@ const sigmoid = (z: number): number => 1 / (1 + Math.exp(-z));
 export function fitOdds(peers: Peer[]): Fit {
   const rows = peers.map(oddsFeatures);
   const y = peers.map((p) => p.hasToken);
-  const k = 3;
-  let coef = [0, 0, 0];
+  const k = rows[0]!.length;
+  let coef = new Array<number>(k).fill(0);
   for (let iter = 0; iter < 30; iter++) {
     const A = Array.from({ length: k }, () => new Array<number>(k).fill(0));
     const b = new Array<number>(k).fill(0);
@@ -472,10 +487,20 @@ export function fitOdds(peers: Peer[]): Fit {
   return { coef, n: peers.length, r2: 1 - ll / ll0 };
 }
 
-/** The fitted chance a protocol's token is recorded within two years. */
-export function tokenOdds(fit: Fit, tvl: number, ageYr: number): number {
-  const x = oddsFeatures({ tvl, ageYears: ageYr });
-  return clamp(sigmoid(fit.coef.reduce((s, c, i) => s + c * x[i]!, 0)), 0.01, 0.99);
+/** The fitted share of peers that record a token by a given age: the cumulative curve R(age). */
+export function tokenRateBy(fit: Fit, ageYr: number): number {
+  const x = oddsFeatures({ ageYears: ageYr });
+  return clamp(sigmoid(fit.coef.reduce((s, c, i) => s + c * x[i]!, 0)), 1e-6, 1 - 1e-6);
+}
+
+/**
+ * The two-year forward chance: of the protocols still tokenless at their current age, the share the
+ * peers' curve says record one over the next two years. R itself is cumulative, not a two-year chance.
+ */
+export function tokenOdds(fit: Fit, ageYr: number): number {
+  const rNow = tokenRateBy(fit, ageYr);
+  const rLater = tokenRateBy(fit, ageYr + ODDS_WINDOW_YEARS);
+  return clamp((rLater - rNow) / (1 - rNow), ODDS_MIN, ODDS_MAX);
 }
 
 /** Hold the odds fit to peers it did not see: leave one out, walk-forward, against the base rate. */
@@ -670,8 +695,8 @@ export function bootstrapRanks(s: Snapshot, comps: Comp[], odds: Fit, boards: { 
     for (let i = 0; i < comps.length; i++) sample.push(comps[Math.floor(rand() * comps.length)]!);
     const fit = fitValue(sample);
     const scored = boards.map((b) => {
-      const m = launchMultiple(fit, b.tvl, b.growth, b.age);
-      return { slug: b.slug, iv: m * b.tvl * tokenOdds(odds, b.tvl, b.age) };
+      const m = launchMultiple(fit, b.tvl, b.growth);
+      return { slug: b.slug, iv: m * b.tvl * tokenOdds(odds, b.age) };
     });
     scored.sort((a, b) => b.iv - a.iv || (a.slug < b.slug ? -1 : 1));
     for (let i = 0; i < scored.length; i++) ranks.get(scored[i]!.slug)!.push(i + 1);
@@ -733,9 +758,9 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
     const days = ageDays(s.as_of, p.listed_at);
     const ageYr = days === null ? UNKNOWN_AGE_YEARS : Math.max(MIN_AGE_YEARS, days / YEAR_DAYS);
     const growth = modelGrowth(p.change_7d);
-    const multiple = launchMultiple(valueFit, p.tvl_usd, growth, ageYr);
+    const multiple = launchMultiple(valueFit, p.tvl_usd, growth);
     const launch = multiple * p.tvl_usd;
-    const odds = tokenOdds(oddsFit, p.tvl_usd, ageYr);
+    const odds = tokenOdds(oddsFit, ageYr);
     const implied = launch * odds;
     return { p, days, ageYr, growth, multiple, launch, odds, implied };
   });
@@ -794,9 +819,10 @@ export function buildRadar(s: Snapshot, controls: Controls = DEFAULT_CONTROLS, r
       clamp: [MULTIPLE_MIN, MULTIPLE_MAX],
     },
     odds: {
-      name: 'two-year odds',
+      name: 'two-year forward odds',
       coef: oddsFit.coef.map((c) => round(c, 6)),
       n: oddsFit.n,
+      window_years: ODDS_WINDOW_YEARS,
       base_rate: round(oddsValidation.baseRate, 4),
       brier_loo: round(oddsValidation.brierLoo, 4),
       brier_walk_forward: round(oddsValidation.brierWalkForward, 4),

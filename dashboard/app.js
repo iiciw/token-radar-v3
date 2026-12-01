@@ -1,8 +1,20 @@
-/* Token Radar — the page behind the board.
+/* Token Radar — the page behind the board (radar-6).
  *
  * Reads window.RADAR (written by main.ts), rebuilds each protocol's farm economics at the reader's
  * own controls with the same steps lib/model.ts uses, and renders the board, the accounting, the
  * evidence scatter and the detail drawer. No network, no framework.
+ *
+ * What changed from radar-5, all of it measured on held-out folds of this snapshot:
+ *   - odds peers: 453 dated protocols that are not exchange, bridge or liquid-staking products,
+ *     not all 645 dated protocols. The 192 product peers carry their parent's token record, and
+ *     including them flattened the size slope to 0.037. On the 453, age plus size scored 0.2162
+ *     leave-one-out but 0.2321 walk-forward; age alone scored 0.2184 / 0.2261 (base 0.2481), so
+ *     the size term failed the forward test and was dropped.
+ *   - the odds shown here are forward: (R(a+2) - R(a)) / (1 - R(a)) on the fitted age curve, not
+ *     the cumulative share R(a), which radar-5 printed as if it were a two-year chance.
+ *   - value: size and seven-day growth carried both tests (LOO x3.212, walk-forward x3.018
+ *     against flat x3.986 / x3.695); ln(age) made both worse once they were in (x3.292 / x3.213)
+ *     and was dropped.
  */
 (function () {
   'use strict';
@@ -119,8 +131,8 @@
     const cells = [
       ['Value model · leave one out', '&times;' + v.loo.toFixed(2) + ' <em>vs flat &times;' + v.flat_loo.toFixed(2) + '</em>'],
       ['Value model · walk-forward', '&times;' + v.walk_forward.toFixed(2) + ' <em>vs flat &times;' + v.flat_walk_forward.toFixed(2) + '</em>'],
-      ['Two-year odds · Brier', o.brier_loo.toFixed(3) + ' <em>vs base ' + o.brier_base.toFixed(3) + '</em>'],
-      ['Fit · comps / peers', v.n + ' / ' + o.n + ' <em>r&sup2; ' + v.r2.toFixed(2) + '</em>'],
+      ['Two-year odds · Brier', o.brier_loo.toFixed(3) + ' <em>vs base ' + o.brier_base.toFixed(3) + ', ' + o.n + ' peers</em>'],
+      ['Fit · comps / peers', v.n + ' / ' + o.n + ' <em>value size+growth, odds age · r&sup2; ' + v.r2.toFixed(2) + '</em>'],
     ];
     $('integrity').innerHTML = cells.map((c) => '<div class="icell"><div class="lab">' + c[0] + '</div><div class="fig">' + c[1] + '</div></div>').join('');
   }
@@ -341,7 +353,7 @@
       '<div class="chain"><span class="l">launch multiple</span><span class="v">×' + r.multiple.toFixed(3) + '</span><span class="note">fitted on ' + R.model.value.n + ' comps</span></div>' +
       '<div class="chain"><span class="l">growth read</span><span class="v">' + growthLabel(r.chg) + '</span><span class="note">seven days, from the snapshot</span></div>' +
       '<div class="chain"><span class="l">launch value</span><span class="v">' + money(r.launch) + '</span><span class="note">multiple × TVL</span></div>' +
-      '<div class="chain"><span class="l">two-year odds</span><span class="v">' + (100 * r.odds).toFixed(1) + '%</span><span class="note">sigmoid(age, size)</span></div>' +
+      '<div class="chain"><span class="l">two-year odds</span><span class="v">' + (100 * r.odds).toFixed(1) + '%</span><span class="note">sigmoid(age), forward 2 yr</span></div>' +
       '<div class="chain"><span class="l">implied value</span><span class="v" style="color:#8cf5ff">' + money(r.iv) + '</span><span class="note">launch value × odds · rank ' + r.rank + ' of ' + rows.length + '</span></div>' +
       '<div class="die">Farm economics <span>at a $' + state.ticket.toLocaleString('en-US') + ' ticket, ' + (state.drop * 100).toFixed(0) + '% drop, ' + (state.tbill * 100).toFixed(1) + '% T-bill</span></div>' +
       '<div class="econ">' +
