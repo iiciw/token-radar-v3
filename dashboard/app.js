@@ -1,4 +1,4 @@
-/* Launch Radar radar-7: reads window.RADAR, rebuilds each protocol's farm economics in the browser
+/* Launch Radar radar-8: reads window.RADAR, rebuilds each protocol's farm economics in the browser
  * with lib/model.ts's own steps, and renders the overview and a full protocol page. No network. */
 (function () {
   'use strict';
@@ -510,7 +510,7 @@
             '</div>' +
             '<div class="recompute"><i></i>recomputed in this browser · an 80% band held ' + pct(R.model.value.coverage.loo80, 1) + ' of held-out comps</div>' +
           '</section>' +
-          '<section class="dpanel"><div class="panel-head"><h2>How the figure is made</h2><span class="mono">radar-7 · radar-6 fit</span></div>' +
+          '<section class="dpanel"><div class="panel-head"><h2>How the figure is made</h2><span class="mono">' + R.model.version + ' · ' + v.n + ' comps</span></div>' +
             '<div class="factrow"><span class="l">TVL</span><span class="m">' + money(r.tvl) + '</span><span class="x">snapshot</span></div>' +
             '<div class="factrow"><span class="l">Base multiple</span><span class="m">×' + base.toFixed(3) + '</span><span class="x">exp(b₀)</span></div>' +
             '<div class="factrow"><span class="l">Size curve</span><span class="m">×' + sizeM.toFixed(3) + '</span><span class="x">ln(TVL/$100M)</span></div>' +
