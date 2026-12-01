@@ -131,7 +131,7 @@
     const cells = [
       ['Value model · leave one out', '&times;' + v.loo.toFixed(2) + ' <em>vs flat &times;' + v.flat_loo.toFixed(2) + '</em>'],
       ['Value model · walk-forward', '&times;' + v.walk_forward.toFixed(2) + ' <em>vs flat &times;' + v.flat_walk_forward.toFixed(2) + '</em>'],
-      ['Two-year odds · Brier', o.brier_loo.toFixed(3) + ' <em>vs base ' + o.brier_base.toFixed(3) + ', ' + o.n + ' peers</em>'],
+      ['Odds curve · Brier', o.brier_loo.toFixed(3) + ' <em>vs base ' + o.brier_base.toFixed(3) + ', ' + o.n + ' peers</em>'],
       ['Fit · comps / peers', v.n + ' / ' + o.n + ' <em>value size+growth, odds age · r&sup2; ' + v.r2.toFixed(2) + '</em>'],
     ];
     $('integrity').innerHTML = cells.map((c) => '<div class="icell"><div class="lab">' + c[0] + '</div><div class="fig">' + c[1] + '</div></div>').join('');
