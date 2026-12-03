@@ -26,6 +26,7 @@ export function compactRadar(r: Radar): string {
     x.implied_p75_usd ?? 0,
     x.implied_p90_usd ?? 0,
     x.farm_steps,
+    x.local_adjust,
   ]);
   const data = {
     as_of: r.as_of,

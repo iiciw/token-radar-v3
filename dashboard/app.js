@@ -1,4 +1,4 @@
-/* Launch Radar radar-8: reads window.RADAR, rebuilds each protocol's farm economics in the browser
+/* Launch Radar radar-9: reads window.RADAR, rebuilds each protocol's farm economics in the browser
  * with lib/model.ts's own steps, and renders the overview and a full protocol page. No network. */
 (function () {
   'use strict';
@@ -45,12 +45,13 @@
     };
   }
 
-  const PLAN_TITLES = ['Set up wallet', 'Verify the protocol', 'Fund the wallet', 'Assess the risk', 'Core deposit', 'Deepen participation', 'Cadence', 'Watch and exit rules', 'Record transactions', 'Final review'];
+  const PLAN_TITLES = ['Set up wallet', 'Verify the protocol', 'Fund the wallet', 'Assess the risk', 'Core deposit', 'Deepen participation', 'Cadence', 'Expected value', 'Watch and exit rules', 'Record transactions', 'Final review'];
 
   const rows = R.rows.map((a) => ({
     rank: a[0], slug: a[1], name: a[2], cat: a[3], chain: a[4], tvl: a[5], chg: a[6], age: a[7],
     launch: a[8], odds: a[9], iv: a[10], baseVerdict: a[11], low: a[12], high: a[13],
     wl: a[14] === 1, listed: a[15], p10: a[16], p25: a[17], p75: a[18], p90: a[19], plan: a[20],
+    adjust: a[21] == null ? 1 : a[21],
   }));
   for (const r of rows) r.multiple = r.launch / r.tvl;
   const bySlug = new Map(rows.map((r) => [r.slug, r]));
@@ -113,7 +114,7 @@
       {
         k: 'Terms that survived both tests', v: kept + ' of ' + tested, cls: 'purple',
         c: 'kept · LOO and walk-forward',
-        d: 'Value: size, growth, family. Odds: age, growth, family.',
+        d: 'Value: size, growth, family, local ensemble. Odds: age, growth, family, hazard.',
       },
       {
         k: 'Worth farming, this scenario', v: count.FARM, cls: 'yellow',
@@ -167,8 +168,9 @@
   }
 
   function verdictCell(v) {
-    const cls = v === 'kept' ? 'kept' : v === 'dropped' ? 'dropped' : 'baseline';
-    return '<td class="' + cls + '" title="' + (v === 'dropped' ? 'tested but not kept' : v) + '">' + (v === 'dropped' ? 'not kept' : v) + '</td>';
+    const cls = v === 'kept' || v === 'part' ? 'kept' : v === 'dropped' ? 'dropped' : 'baseline';
+    const label = v === 'dropped' ? 'not kept' : v === 'part' ? 'in blend' : v;
+    return '<td class="' + cls + '" title="' + (v === 'dropped' ? 'tested but not kept' : v === 'part' ? 'kept inside the blend only' : v) + '">' + label + '</td>';
   }
   function evidencePanel(title, sub, tag, body) {
     return '<article class="ev"><div class="ev-head"><h3>' + title + '</h3><span class="tag">' + tag + '</span></div>' +
@@ -196,9 +198,9 @@
     const spread = median(rows.map((r) => (r.p90 - r.p10) / 2 / r.iv));
     const rankW = Math.round(median(rows.map((r) => (r.high - r.low) / 2)));
     $('ev-note').innerHTML =
-      '<b>Reading it:</b> size, 7-day growth and the category family lower the held-out miss; no-token age makes it worse once they are in, so the value model leaves age out. ' +
-      'For the odds, age, growth and the family lower the Brier both ways; size helps leave-one-out but not walk-forward, so it is not kept. Odds are the peers\' record (' + o.n + ' dated peers, base ' + pct(o.base_rate, 1) + '), not a forecast. ' +
-      '<span class="refit">Fitted, bootstrap × residual: median P10–P90 is ±' + pct(spread, 0) + ' of implied, rank bands ±' + rankW +
+      '<b>Reading it:</b> the value fit minimises the absolute log miss it is scored on, then a k=' + (v.knn || {}).k + ' local residual ensemble corrects it near each size and growth; size, growth and the family all lower both tests. Age, a size × growth term and a chain term were tested and dropped: each failed at least one test. ' +
+      'The odds blend a prevalence curve with a Weibull hazard fitted on right-censored ages, so a young protocol with no token yet is exposure, not a failure; size fails the forward test and is dropped. Odds are the peers\' record (' + o.n + ' dated peers, base ' + pct(o.base_rate, 1) + '), not a forecast. ' +
+      '<span class="refit">Limits: ' + v.n + ' priced comps is a small sample, the family dummies are DefiLlama\'s own categories, and no plan here is advice. Fitted, bootstrap × residual: median P10–P90 is ±' + pct(spread, 0) + ' of implied, rank bands ±' + rankW +
       ' places; printed 80% bands held ' + pct(cov.loo80, 1) + ' of held-out comps, so they are labelled ' + label + '.</span>';
   }
 
@@ -461,6 +463,10 @@
     return '<div class="chips">' + facts.map((f) => '<span>' + f[0] + ' <b>' + f[1] + '</b></span>').join('<span class="dot"></span>') + '</div>';
   }
 
+  const ivcell = (k, v, s, big, small) => '<div class="ivcell"><div class="k">' + k + '</div><div class="v' + (big ? ' big' : '') + '"' + (small ? ' style="font-size:13px"' : '') + '>' + v + '</div><div class="s">' + s + '</div></div>';
+  const factrow = (l, m, x, result) => '<div class="factrow' + (result ? ' result' : '') + '"><span class="l">' + l + '</span><span class="m">' + m + '</span><span class="x">' + x + '</span></div>';
+  const simRow = (t, s) => '<tr><td>$' + t.toLocaleString('en-US') + '</td><td>' + pct(s.share, 3) + '</td><td>' + signed(s.fees) + '</td><td>' + s.hours.toFixed(1) + ' h</td><td class="' + (s.net >= 0 ? 'pos' : 'neg') + '">' + signed(s.net) + '</td><td class="' + (s.perHour >= 0 ? 'pos' : 'neg') + '">' + signed(s.perHour) + '</td></tr>';
+
   function renderDetail(r) {
     const e = score(r);
     const hold = Math.min(holdDaysFor(r.age, r.tvl), S.horizonWeeks * 7);
@@ -478,10 +484,7 @@
 
     const planHtml = planHtmlFor(r, hold);
 
-    const simRows = tickets.map((t) => {
-      const s = economics(r, t, S.drop, S.tbill);
-      return '<tr><td>$' + t.toLocaleString('en-US') + '</td><td>' + pct(s.share, 3) + '</td><td>' + signed(s.fees) + '</td><td>' + s.hours.toFixed(1) + ' h</td><td class="' + (s.net >= 0 ? 'pos' : 'neg') + '">' + signed(s.net) + '</td><td class="' + (s.perHour >= 0 ? 'pos' : 'neg') + '">' + signed(s.perHour) + '</td></tr>';
-    }).join('');
+    const simRows = tickets.map((t) => simRow(t, economics(r, t, S.drop, S.tbill))).join('');
 
     const peerRows = peers.length ? peers.map((p) => {
       const capTvl = p.mcap / p.tvl;
@@ -503,24 +506,25 @@
         '<div class="dcol">' +
           '<section class="dpanel"><div class="panel-head"><h2>Implied value model</h2><span class="mono">' + pct(r.odds, 1) + ' odds</span></div>' +
             '<div class="ivgrid">' +
-              '<div class="ivcell"><div class="k">Implied value</div><div class="v big">' + money(r.iv) + '</div><div class="s">launch value × odds</div></div>' +
-              '<div class="ivcell"><div class="k">Value if it launches</div><div class="v">' + money(r.launch) + '</div><div class="s">multiple ×' + r.multiple.toFixed(3) + '</div></div>' +
-              '<div class="ivcell"><div class="k">Token odds, 2 years</div><div class="v">' + pct(r.odds, 1) + '</div><div class="s">age, growth and family · ' + R.model.odds.n + ' peers</div></div>' +
-              '<div class="ivcell"><div class="k">P25–P75</div><div class="v" style="font-size:13px">' + range(r.p25, r.p75) + '</div><div class="s">200 refits × residual</div></div>' +
-              '<div class="ivcell"><div class="k">P10–P90</div><div class="v" style="font-size:13px">' + range(r.p10, r.p90) + '</div><div class="s">measured coverage below</div></div>' +
-              '<div class="ivcell"><div class="k">Rank range</div><div class="v" style="font-size:13px">' + r.low + '–' + r.high + '</div><div class="s">of ' + rows.length + ' ranked</div></div>' +
+              ivcell('Implied value', money(r.iv), 'launch value × odds', true) +
+              ivcell('Value if it launches', money(r.launch), 'multiple ×' + r.multiple.toFixed(3)) +
+              ivcell('Token odds, 2 years', pct(r.odds, 1), 'age, growth, family and hazard · ' + R.model.odds.n + ' peers') +
+              ivcell('P25–P75', range(r.p25, r.p75), '200 refits × residual', false, true) +
+              ivcell('P10–P90', range(r.p10, r.p90), 'measured coverage below', false, true) +
+              ivcell('Rank range', r.low + '–' + r.high, 'of ' + rows.length + ' ranked', false, true) +
             '</div>' +
             '<div class="recompute"><i></i>recomputed in this browser · an 80% band held ' + pct(R.model.value.coverage.loo80, 1) + ' of held-out comps</div>' +
           '</section>' +
           '<section class="dpanel"><div class="panel-head"><h2>How the figure is made</h2><span class="mono">' + R.model.version + ' · ' + v.n + ' comps</span></div>' +
-            '<div class="factrow"><span class="l">TVL</span><span class="m">' + money(r.tvl) + '</span><span class="x">snapshot</span></div>' +
-            '<div class="factrow"><span class="l">Base multiple</span><span class="m">×' + base.toFixed(3) + '</span><span class="x">exp(b₀)</span></div>' +
-            '<div class="factrow"><span class="l">Size curve</span><span class="m">×' + sizeM.toFixed(3) + '</span><span class="x">ln(TVL/$100M)</span></div>' +
-            '<div class="factrow"><span class="l">7-day growth</span><span class="m">×' + growthM.toFixed(3) + '</span><span class="x">' + growthLabel(r.chg) + '</span></div>' +
-            '<div class="factrow"><span class="l">Category family</span><span class="m">×' + catM.toFixed(3) + '</span><span class="x">' + (catAt >= 0 ? esc(catList[catAt]) : 'no dummy') + '</span></div>' +
-            '<div class="factrow"><span class="l">Value if it launches</span><span class="m">' + money(r.launch) + '</span><span class="x">TVL × ' + r.multiple.toFixed(3) + '</span></div>' +
-            '<div class="factrow"><span class="l">Token odds, 2 years</span><span class="m">' + pct(r.odds, 1) + '</span><span class="x">age ' + ageLabel(r.age) + '</span></div>' +
-            '<div class="factrow result"><span class="l">Implied value</span><span class="m">' + money(r.iv) + '</span><span class="x">value × odds</span></div>' +
+            factrow('TVL', money(r.tvl), 'snapshot') +
+            factrow('Base multiple', '×' + base.toFixed(3), 'exp(b₀)') +
+            factrow('Size curve', '×' + sizeM.toFixed(3), 'ln(TVL/$100M)') +
+            factrow('7-day growth', '×' + growthM.toFixed(3), growthLabel(r.chg)) +
+            factrow('Category family', '×' + catM.toFixed(3), catAt >= 0 ? esc(catList[catAt]) : 'no dummy') +
+            factrow('Local residual', '×' + r.adjust.toFixed(3), v.knn.k + ' nearest comps') +
+            factrow('Value if it launches', money(r.launch), 'TVL × ' + r.multiple.toFixed(3)) +
+            factrow('Token odds, 2 years', pct(r.odds, 1), 'age ' + ageLabel(r.age)) +
+            factrow('Implied value', money(r.iv), 'value × odds', true) +
           '</section>' +
           '<section class="dpanel peers"><div class="panel-head"><h2>Nearest priced peers</h2><span class="mono">' + (peers.length ? peers.length + ' shown' : 'none in category') + '</span></div>' +
             '<table><thead><tr><th>Token</th><th>Category</th><th>TVL</th><th>Mkt cap</th><th>Cap/TVL</th><th>Cap · model</th></tr></thead><tbody>' + peerRows + '</tbody></table>' +
@@ -542,7 +546,7 @@
           '</section>' +
         '</div>' +
         '<div class="dcol">' +
-          '<section class="dpanel" style="display:flex;flex-direction:column;min-height:0;flex:1"><div class="panel-head"><h2>Farm plan</h2><span class="mono">10 steps · ' + hold + ' day hold</span></div>' +
+          '<section class="dpanel" style="display:flex;flex-direction:column;min-height:0;flex:1"><div class="panel-head"><h2>Farm plan</h2><span class="mono">' + plan.length + ' steps · ' + hold + ' day hold</span></div>' +
             '<ol class="planlist" id="d-plan">' + planHtml + '</ol>' +
           '</section>' +
         '</div>' +
@@ -574,10 +578,7 @@
       const e = score(r);
       $('d-ph').textContent = signed(e.perHour);
       $('d-net').textContent = signed(e.net);
-      $('d-sim').innerHTML = [1000, 3000, 10000, 30000].map((t) => {
-        const s = economics(r, t, S.drop, S.tbill);
-        return '<tr><td>$' + t.toLocaleString('en-US') + '</td><td>' + pct(s.share, 3) + '</td><td>' + signed(s.fees) + '</td><td>' + s.hours.toFixed(1) + ' h</td><td class="' + (s.net >= 0 ? 'pos' : 'neg') + '">' + signed(s.net) + '</td><td class="' + (s.perHour >= 0 ? 'pos' : 'neg') + '">' + signed(s.perHour) + '</td></tr>';
-      }).join('');
+      $('d-sim').innerHTML = [1000, 3000, 10000, 30000].map((t) => simRow(t, economics(r, t, S.drop, S.tbill))).join('');
       const pill = $('view-detail').querySelector('.dverdict .pill');
       pill.className = 'pill ' + e.verdict;
       pill.textContent = e.verdict;
